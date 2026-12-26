@@ -1,0 +1,33 @@
+{
+  "name": "webassist-ai",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Multi-tenant AI website chat assistant (modular monolith).",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "npm run dev -w @webassist/dashboard",
+    "dev:widget": "node apps/widget/build.mjs --watch",
+    "dev:worker": "npm run dev -w @webassist/worker",
+    "build": "npm run build -w @webassist/dashboard",
+    "start": "npm run start -w @webassist/dashboard",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "evaluate": "tsx scripts/evaluate.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.base.json && npm run typecheck -w @webassist/dashboard",
+    "db:up": "docker compose up -d",
+    "db:reset": "bash supabase/tests/run-local.sh"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "cross-env": "^10.1.0",
+    "typescript": "^5.9.2",
+    "tsx": "^4.23.16",
+    "vitest": "^4.1.12"
+  }
+}

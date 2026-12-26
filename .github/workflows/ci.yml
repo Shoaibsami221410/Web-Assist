@@ -1,0 +1,29 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: pgvector/pgvector:pg16
+        env: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: webassist }
+        ports: ["54322:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Tenant isolation SQL test
+        run: bash supabase/tests/run-local.sh
+        env: { PGHOST: localhost, PGPORT: 54322, PGUSER: postgres, PGPASSWORD: postgres }
+      - name: Answer-quality evaluation
+        if: ${{ vars.EVALUATION_DATASET_PATH != '' && vars.EVALUATION_THRESHOLDS_PATH != '' }}
+        env:
+          EVALUATION_DATASET_PATH: ${{ vars.EVALUATION_DATASET_PATH }}
+          EVALUATION_THRESHOLDS_PATH: ${{ vars.EVALUATION_THRESHOLDS_PATH }}
+        run: npm run evaluate -- --dataset "$EVALUATION_DATASET_PATH" --thresholds "$EVALUATION_THRESHOLDS_PATH"

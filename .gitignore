@@ -1,0 +1,15 @@
+node_modules/
+.next/
+dist/
+out/
+coverage/
+*.log
+.env
+.env.local
+.env.*.local
+.DS_Store
+.turbo/
+*.tsbuildinfo
+next-env.d.ts
+apps/dashboard/public/widget.js
+apps/dashboard/public/widget.js.map
