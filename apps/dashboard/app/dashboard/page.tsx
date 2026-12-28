@@ -279,6 +279,9 @@ export default async function DashboardPage() {
           <KnowledgeManager
             websiteId={activeWebsiteId}
             websiteDomain={websites[0]?.domain}
+            canCrawl={plan.entitlements.websiteCrawling}
+            canUploadFiles={plan.entitlements.fileUpload}
+            maxUrlSources={plan.maxUrlSourcesPerWebsite}
             initialDocuments={documents.map((document) => ({
               id: document.id,
               title: document.title,
@@ -302,13 +305,35 @@ export default async function DashboardPage() {
 
         {/* Support Analytics */}
         <section id="analytics" aria-labelledby="analytics-heading" className="grid gap-6">
-          <div>
-            <p className="caption-3 uppercase tracking-wider text-[#E8C547]">Last seven days</p>
-            <h2 id="analytics-heading" className="heading-5 mt-2 text-[#FFFFFF]">
-              Support analytics
-            </h2>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <p className="caption-3 uppercase tracking-wider text-[#E8C547]">Last seven days</p>
+              <h2 id="analytics-heading" className="heading-5 mt-2 text-[#FFFFFF]">
+                Support analytics
+              </h2>
+            </div>
+            {!plan.entitlements.advancedAnalytics ? (
+              <Link href="/billing" className="btn-primary button-sm">
+                Unlock on Growth plan
+              </Link>
+            ) : null}
           </div>
 
+          {!plan.entitlements.advancedAnalytics ? (
+            <div className="rounded-3xl border border-[#E8C547]/40 bg-[#131209] p-6 grid gap-3">
+              <p className="caption-3 uppercase tracking-wider text-[#E8C547]">Growth plan feature</p>
+              <h3 className="title-2 text-[#FFFFFF]">See conversation trends, top visitor topics, and handover rates</h3>
+              <p className="body-6 text-[#A1A1AA] max-w-[640px]">
+                Upgrade to the Growth plan to unlock 7-day support analytics, answered-versus-fallback ratios, top
+                customer topics, and human handover reporting.
+              </p>
+              <div>
+                <Link href="/billing" className="btn-primary button-sm inline-flex">
+                  View Growth plan
+                </Link>
+              </div>
+            </div>
+          ) : (
           <div className="grid gap-4 md:grid-cols-2">
             {/* Chart 1: Conversations over time */}
             <article className="rounded-3xl border border-[#313131] bg-[#181818] p-6 flex flex-col justify-between gap-4">
@@ -448,6 +473,7 @@ export default async function DashboardPage() {
               </div>
             </article>
           </div>
+          )}
         </section>
       </main>
     </div>

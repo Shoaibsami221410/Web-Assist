@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createStore } from "@webassist/database";
-import { discoverSiteUrls } from "@webassist/core";
+import { discoverSiteUrls, hasPlanFeature } from "@webassist/core";
 import { enqueueKnowledgeDocument } from "../../../../lib/knowledge-queue";
 import { getDashboardSession } from "../../../../lib/session";
 import { takeRateLimit } from "../../../../lib/rate-limit";
@@ -28,7 +28,20 @@ export async function POST(request: NextRequest) {
   }
 
   const store = createStore();
-  const website = await store.getWebsite(session.organizationId, parsed.data.websiteId);
+  const [organization, website] = await Promise.all([
+    store.getOrganization(session.organizationId),
+    store.getWebsite(session.organizationId, parsed.data.websiteId),
+  ]);
+  if (!hasPlanFeature(organization?.planId, "websiteCrawling")) {
+    return NextResponse.json(
+      {
+        error: "Multi-page website crawling is available on the Starter plan and above.",
+        code: "PLAN_UPGRADE_REQUIRED",
+        requiredPlan: "starter",
+      },
+      { status: 403 },
+    );
+  }
   if (!website) {
     return NextResponse.json({ error: "Website not found" }, { status: 404 });
   }

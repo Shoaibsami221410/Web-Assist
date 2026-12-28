@@ -133,6 +133,65 @@ export const knowledgeJobPayloadSchema = z.object({
   knowledgeJobId: z.string().uuid(),
 });
 
+// ---------------- Billing API ----------------
+
+export const billingCheckoutSchema = z.object({
+  planId: z.enum(["free", "starter", "growth", "business"]),
+  billingCycle: z.enum(["monthly", "annual"]).default("monthly"),
+});
+export type BillingCheckoutInput = z.infer<typeof billingCheckoutSchema>;
+
+export const billingSandboxConfirmSchema = z.object({
+  transactionId: z.string().uuid(),
+  outcome: z.enum(["paid", "canceled", "failed"]).default("paid"),
+});
+export type BillingSandboxConfirmInput = z.infer<typeof billingSandboxConfirmSchema>;
+
+export const billingCancelSchema = z.object({
+  cancelAtPeriodEnd: z.boolean(),
+});
+export type BillingCancelInput = z.infer<typeof billingCancelSchema>;
+
+// ---------------- Team, API Keys & Advanced Controls ----------------
+
+export const teamInviteSchema = z.object({
+  email: z.string().trim().email("Enter a valid team member email").max(200).transform((v) => v.toLowerCase()),
+  role: z.enum(["admin", "agent", "viewer"]).default("agent"),
+});
+export type TeamInviteInput = z.infer<typeof teamInviteSchema>;
+
+export const updateMemberRoleSchema = z.object({
+  userId: z.string().trim().min(1).max(120),
+  role: z.enum(["admin", "agent", "viewer"]),
+});
+export type UpdateMemberRoleInput = z.infer<typeof updateMemberRoleSchema>;
+
+export const createApiKeySchema = z.object({
+  name: z.string().trim().min(2, "Enter a descriptive key name").max(80),
+  scopes: z
+    .array(z.enum(["conversations:read", "knowledge:read", "usage:read"]))
+    .min(1, "Select at least one permission scope")
+    .default(["usage:read", "conversations:read"]),
+});
+export type CreateApiKeyInput = z.infer<typeof createApiKeySchema>;
+
+export const organizationControlsSchema = z.object({
+  dataRetentionDays: z.number().int().min(7).max(365),
+  strictOriginCheck: z.boolean(),
+  customRateLimitPerMin: z.number().int().min(10).max(600),
+  handoverWebhookUrl: z
+    .union([
+      z.literal(""),
+      z.null(),
+      z.string().trim().url("Enter a valid HTTPS webhook URL").refine((u) => u.startsWith("https://"), {
+        message: "Webhook URL must start with https://",
+      }),
+    ])
+    .optional()
+    .transform((v) => (v ? v : null)),
+});
+export type OrganizationControlsInput = z.infer<typeof organizationControlsSchema>;
+
 /** Formats a ZodError into a flat { field: message } map for forms. */
 export function fieldErrors(err: z.ZodError): Record<string, string> {
   const out: Record<string, string> = {};

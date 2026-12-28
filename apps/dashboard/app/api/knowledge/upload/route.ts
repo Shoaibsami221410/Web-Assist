@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createStore } from "@webassist/database";
-import { csvToMarkdown } from "@webassist/core";
+import { csvToMarkdown, hasPlanFeature } from "@webassist/core";
 import { enqueueKnowledgeDocument } from "../../../../lib/knowledge-queue";
 import { getDashboardSession } from "../../../../lib/session";
 import { takeRateLimit } from "../../../../lib/rate-limit";
@@ -44,7 +44,20 @@ export async function POST(request: NextRequest) {
   }
 
   const store = createStore();
-  const website = await store.getWebsite(session.organizationId, websiteId);
+  const [organization, website] = await Promise.all([
+    store.getOrganization(session.organizationId),
+    store.getWebsite(session.organizationId, websiteId),
+  ]);
+  if (!hasPlanFeature(organization?.planId, "fileUpload")) {
+    return NextResponse.json(
+      {
+        error: "File and document uploads are available on the Starter plan and above.",
+        code: "PLAN_UPGRADE_REQUIRED",
+        requiredPlan: "starter",
+      },
+      { status: 403 },
+    );
+  }
   if (!website) {
     return NextResponse.json({ error: "Website not found" }, { status: 404 });
   }

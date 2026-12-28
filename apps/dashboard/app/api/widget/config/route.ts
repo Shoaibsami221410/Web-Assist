@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createStore } from "@webassist/database";
-import { configFromEnv, signSession } from "@webassist/core";
+import { configFromEnv, hasPlanFeature, signSession } from "@webassist/core";
 import { widgetConfigQuerySchema } from "@webassist/validation";
 import { getWidgetOriginAccess, isWidgetOriginAllowed, widgetCorsHeaders } from "../../../../lib/widget-cors";
 import { takeRateLimit } from "../../../../lib/rate-limit";
@@ -21,6 +21,7 @@ export async function GET(request: NextRequest) {
   const store = createStore();
   const website = await store.getWebsiteByPublicKey(parsed.data.key);
   if (!website) return NextResponse.json({ error: "Unknown website" }, { status: 404 });
+  const organization = await store.getOrganization(website.organizationId);
 
   const origin = request.headers.get("origin")
     ?? (process.env.NODE_ENV !== "production" ? request.nextUrl.origin : null);
@@ -47,7 +48,8 @@ export async function GET(request: NextRequest) {
     launcherIcon: website.settings.launcherIcon ?? "chat",
     widgetTheme: website.settings.widgetTheme ?? "auto",
     suggestedQuestions: website.settings.suggestedQuestions,
-    handoverEnabled: website.settings.handoverEnabled,
+    handoverEnabled: website.settings.handoverEnabled && hasPlanFeature(organization?.planId, "humanHandover"),
+    showBranding: !hasPlanFeature(organization?.planId, "removeBranding"),
     sessionToken,
     sessionExpiresAt: expiresAt * 1000,
   }, { headers: widgetCorsHeaders(origin) });

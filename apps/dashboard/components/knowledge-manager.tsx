@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowsClockwise,
@@ -8,6 +9,7 @@ import {
   FileText,
   Globe,
   GlobeHemisphereEast,
+  LockSimple,
   Plus,
   Question,
   Storefront,
@@ -77,13 +79,20 @@ export function KnowledgeManager({
   websiteId,
   websiteDomain,
   initialDocuments,
+  canCrawl = true,
+  canUploadFiles = true,
+  maxUrlSources = null,
 }: {
   websiteId: string;
   websiteDomain?: string;
   initialDocuments: DocumentRow[];
+  canCrawl?: boolean;
+  canUploadFiles?: boolean;
+  maxUrlSources?: number | null;
 }) {
   const [documents, setDocuments] = useState(initialDocuments);
-  const [tab, setTab] = useState<TabId>("crawl");
+  const [tab, setTab] = useState<TabId>(canCrawl ? "crawl" : "manual");
+  const urlSourcesCount = documents.filter((doc) => doc.sourceType === "url").length;
 
   // Auto crawl state
   const [crawlUrl, setCrawlUrl] = useState(websiteDomain ? `https://${websiteDomain}` : "");
@@ -453,6 +462,22 @@ export function KnowledgeManager({
 
           {/* TAB 1: Full-site Auto Crawler */}
           {tab === "crawl" ? (
+            !canCrawl ? (
+              <div className="rounded-2xl border border-[#E8C547]/40 bg-[#131209] p-5 grid gap-3">
+                <div className="flex items-center gap-2 text-[#E8C547]">
+                  <LockSimple size={18} weight="bold" aria-hidden="true" />
+                  <span className="caption-3 uppercase tracking-wider">Starter plan feature</span>
+                </div>
+                <p className="title-3 text-[#FFFFFF]">Multi-page website crawling</p>
+                <p className="caption-2 text-[#A1A1AA]">
+                  Automatically discover and index up to 50 pages from your sitemap and internal links. Available on the
+                  Starter plan and above.
+                </p>
+                <Link href="/billing" className="btn-primary button-sm w-full mt-1">
+                  Upgrade to Starter
+                </Link>
+              </div>
+            ) : (
             <form onSubmit={handleAutoCrawl} noValidate className="grid gap-4">
               <p className="caption-2 text-[#A1A1AA]">
                 Enter your homepage address. We read your sitemap and internal links automatically to learn your
@@ -502,6 +527,7 @@ export function KnowledgeManager({
                 {saving ? "Discovering pages" : "Scan entire website"}
               </button>
             </form>
+            )
           ) : null}
 
           {/* TAB 2: 2-Minute Guided Business Profile Sheet */}
@@ -626,6 +652,22 @@ export function KnowledgeManager({
 
           {/* TAB 3: Upload File (CSV Catalog, MD, TXT, JSON) */}
           {tab === "upload" ? (
+            !canUploadFiles ? (
+              <div className="rounded-2xl border border-[#E8C547]/40 bg-[#131209] p-5 grid gap-3">
+                <div className="flex items-center gap-2 text-[#E8C547]">
+                  <LockSimple size={18} weight="bold" aria-hidden="true" />
+                  <span className="caption-3 uppercase tracking-wider">Starter plan feature</span>
+                </div>
+                <p className="title-3 text-[#FFFFFF]">File &amp; document uploads</p>
+                <p className="caption-2 text-[#A1A1AA]">
+                  Upload CSV catalogs, Markdown guides, TXT policies, and JSON FAQs directly into your knowledge base.
+                  Available on the Starter plan and above.
+                </p>
+                <Link href="/billing" className="btn-primary button-sm w-full mt-1">
+                  Upgrade to Starter
+                </Link>
+              </div>
+            ) : (
             <form onSubmit={handleFileUpload} noValidate className="grid gap-4">
               <p className="caption-2 text-[#A1A1AA]">
                 Upload a CSV product catalog, Markdown guide, TXT policy, or JSON FAQ file (up to 2 MB). CSV rows
@@ -684,6 +726,7 @@ export function KnowledgeManager({
                 {saving ? "Uploading file" : "Upload and train"}
               </button>
             </form>
+            )
           ) : null}
 
           {/* TAB 4: Single FAQ, URL, or Text */}
@@ -714,6 +757,18 @@ export function KnowledgeManager({
                   </button>
                 ))}
               </div>
+              {manualMode === "url" && maxUrlSources !== null ? (
+                <p className="caption-4 text-[#A1A1AA] flex items-center justify-between gap-2">
+                  <span>
+                    URL sources used: <span className="font-mono text-[#FFFFFF]">{urlSourcesCount} / {maxUrlSources}</span>
+                  </span>
+                  {urlSourcesCount >= maxUrlSources ? (
+                    <Link href="/billing" className="text-[#E8C547] hover:text-[#FFFFFF] underline underline-offset-2">
+                      Upgrade for unlimited
+                    </Link>
+                  ) : null}
+                </p>
+              ) : null}
 
               {manualMode === "faq" ? (
                 <div className="grid gap-3">

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createStore } from "@webassist/database";
-import { configFromEnv, verifySession } from "@webassist/core";
+import { configFromEnv, hasPlanFeature, verifySession } from "@webassist/core";
 import { handoverSchema } from "@webassist/validation";
 import { getWidgetOriginAccess, isWidgetOriginAllowed, widgetCorsHeaders } from "../../../../lib/widget-cors";
 import { takeRateLimit } from "../../../../lib/rate-limit";
@@ -38,7 +38,16 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Too many requests" }, { status: 429, headers: corsHeaders });
   }
 
-  const conversation = await store.getConversation(website.organizationId, parsed.data.conversationId);
+  const [organization, conversation] = await Promise.all([
+    store.getOrganization(website.organizationId),
+    store.getConversation(website.organizationId, parsed.data.conversationId),
+  ]);
+  if (!hasPlanFeature(organization?.planId, "humanHandover")) {
+    return NextResponse.json(
+      { error: "Human handover is available on the Growth plan and above.", code: "PLAN_UPGRADE_REQUIRED", requiredPlan: "growth" },
+      { status: 403, headers: corsHeaders },
+    );
+  }
   if (!conversation || conversation.websiteId !== website.id || conversation.visitorId !== session.vid) {
     return NextResponse.json({ error: "Conversation not found" }, { status: 404, headers: corsHeaders });
   }

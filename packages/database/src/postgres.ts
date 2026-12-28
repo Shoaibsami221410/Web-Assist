@@ -1,7 +1,8 @@
 import postgres from "postgres";
 import type {
-  ChunkInput, Conversation, KnowledgeDocument, KnowledgeJob, KnowledgeJobStatus, Membership, Message, Organization, PlanId, RetrievedChunk, UnansweredQuestion,
-  UsageEvent, Website,
+  ApiKeyRecord, ApiKeyScope, BillingCycle, BillingTransaction, BillingTransactionStatus, ChunkInput, Conversation,
+  KnowledgeDocument, KnowledgeJob, KnowledgeJobStatus, Membership, Message, Organization, OrganizationControls, PlanId,
+  RetrievedChunk, Role, Subscription, SubscriptionStatus, TeamInvitation, UnansweredQuestion, UsageEvent, Website,
 } from "@webassist/types";
 import type { DataStore } from "./store";
 import { ActiveKnowledgeJobError, PlanLimitError } from "./store";
@@ -28,6 +29,19 @@ const mapMsg = (r: Row): Message => ({
   id: r.id, organizationId: r.organization_id, conversationId: r.conversation_id, role: r.role, content: r.content,
   sources: r.sources ?? [], confidence: r.confidence, status: r.status, latencyMs: r.latency_ms, feedback: r.feedback ?? null,
   createdAt: ts(r.created_at)!,
+});
+const mapSub = (r: Row): Subscription => ({
+  id: r.id, organizationId: r.organization_id, planId: r.plan_id, billingCycle: r.billing_cycle, status: r.status,
+  providerId: r.provider_id ?? null, providerCustomerId: r.provider_customer_id ?? null,
+  providerSubscriptionId: r.provider_subscription_id ?? null,
+  currentPeriodStart: ts(r.current_period_start)!, currentPeriodEnd: ts(r.current_period_end)!,
+  cancelAtPeriodEnd: Boolean(r.cancel_at_period_end), createdAt: ts(r.created_at)!, updatedAt: ts(r.updated_at)!,
+});
+const mapBillingTx = (r: Row): BillingTransaction => ({
+  id: r.id, organizationId: r.organization_id, planId: r.plan_id, billingCycle: r.billing_cycle,
+  amountBdt: Number(r.amount_bdt ?? 0), currency: r.currency ?? "BDT", providerId: r.provider_id,
+  providerReference: r.provider_reference ?? null, status: r.status, description: r.description,
+  paidAt: ts(r.paid_at), createdAt: ts(r.created_at)!,
 });
 
 const RETRYABLE_PG_CODES = new Set(["40P01", "40001"]);
@@ -75,9 +89,172 @@ export class PostgresStore implements DataStore {
     const [r] = await this.sql`SELECT * FROM organizations WHERE id = ${orgId}`;
     return r ? { id: r.id, name: r.name, planId: r.plan_id, status: r.status, createdAt: ts(r.created_at)! } : null;
   }
+  async updateOrganizationPlan(orgId: string, planId: PlanId): Promise<Organization | null> {
+    const [r] = await this.sql`
+      UPDATE organizations SET plan_id = ${planId}
+      WHERE id = ${orgId}
+      RETURNING *`;
+    return r ? { id: r.id, name: r.name, planId: r.plan_id, status: r.status, createdAt: ts(r.created_at)! } : null;
+  }
   async getMembershipsForUser(userId: string): Promise<Membership[]> {
-    const rows = await this.sql`SELECT organization_id, user_id, role FROM organization_members WHERE user_id = ${userId}`;
-    return rows.map(r => ({ organizationId: r.organization_id, userId: r.user_id, role: r.role }));
+    const rows = await this.sql`SELECT organization_id, user_id, role, created_at FROM organization_members WHERE user_id = ${userId}`;
+    return rows.map(r => ({ organizationId: r.organization_id, userId: r.user_id, role: r.role, createdAt: ts(r.created_at) ?? undefined }));
+  }
+  async listOrganizationMembers(orgId: string): Promise<Membership[]> {
+    const rows = await this.sql`
+      SELECT organization_id, user_id, role, created_at
+      FROM organization_members
+      WHERE organization_id = ${orgId}
+      ORDER BY created_at ASC`;
+    return rows.map(r => ({ organizationId: r.organization_id, userId: r.user_id, role: r.role, createdAt: ts(r.created_at) ?? undefined }));
+  }
+  async countOrganizationMembers(orgId: string): Promise<number> {
+    const [r] = await this.sql`SELECT count(*)::int AS n FROM organization_members WHERE organization_id = ${orgId}`;
+    return Number(r?.n ?? 0);
+  }
+  async updateOrganizationMemberRole(orgId: string, userId: string, role: Exclude<Role, "owner">): Promise<Membership | null> {
+    const [r] = await this.sql`
+      UPDATE organization_members
+      SET role = ${role}
+      WHERE organization_id = ${orgId} AND user_id = ${userId} AND role <> 'owner'
+      RETURNING organization_id, user_id, role, created_at`;
+    return r ? { organizationId: r.organization_id, userId: r.user_id, role: r.role, createdAt: ts(r.created_at) ?? undefined } : null;
+  }
+  async removeOrganizationMember(orgId: string, userId: string): Promise<boolean> {
+    const rows = await this.sql`
+      DELETE FROM organization_members
+      WHERE organization_id = ${orgId} AND user_id = ${userId} AND role <> 'owner'
+      RETURNING user_id`;
+    return rows.length > 0;
+  }
+  async listTeamInvitations(orgId: string): Promise<TeamInvitation[]> {
+    const rows = await this.sql`
+      SELECT * FROM team_invitations
+      WHERE organization_id = ${orgId}
+      ORDER BY created_at DESC`;
+    return rows.map(r => ({
+      id: r.id, organizationId: r.organization_id, email: r.email, role: r.role, status: r.status,
+      invitedBy: r.invited_by, createdAt: ts(r.created_at)!, expiresAt: ts(r.expires_at)!,
+    }));
+  }
+  async createTeamInvitation(
+    orgId: string,
+    input: { email: string; role: Exclude<Role, "owner">; invitedBy: string },
+    maxSeats: number,
+  ): Promise<TeamInvitation> {
+    return this.begin(async tx => {
+      const [org] = await tx`SELECT id FROM organizations WHERE id = ${orgId} FOR NO KEY UPDATE`;
+      if (!org) throw new Error("Organization not found");
+      const [memberCount] = await tx`SELECT count(*)::int AS n FROM organization_members WHERE organization_id = ${orgId}`;
+      const [inviteCount] = await tx`SELECT count(*)::int AS n FROM team_invitations WHERE organization_id = ${orgId} AND status = 'pending'`;
+      if (Number(memberCount?.n ?? 0) + Number(inviteCount?.n ?? 0) >= maxSeats) {
+        throw new PlanLimitError("team seats", maxSeats);
+      }
+      const [r] = await tx`
+        INSERT INTO team_invitations (organization_id, email, role, invited_by)
+        VALUES (${orgId}, ${input.email.toLowerCase()}, ${input.role}, ${input.invitedBy})
+        RETURNING *`;
+      return {
+        id: r!.id, organizationId: r!.organization_id, email: r!.email, role: r!.role, status: r!.status,
+        invitedBy: r!.invited_by, createdAt: ts(r!.created_at)!, expiresAt: ts(r!.expires_at)!,
+      };
+    });
+  }
+  async revokeTeamInvitation(orgId: string, invitationId: string): Promise<boolean> {
+    const rows = await this.sql`
+      UPDATE team_invitations
+      SET status = 'revoked'
+      WHERE organization_id = ${orgId} AND id = ${invitationId} AND status = 'pending'
+      RETURNING id`;
+    return rows.length > 0;
+  }
+  async listApiKeys(orgId: string): Promise<ApiKeyRecord[]> {
+    const rows = await this.sql`
+      SELECT id, organization_id, name, key_prefix, scopes, last_used_at, revoked_at, created_at
+      FROM api_keys
+      WHERE organization_id = ${orgId}
+      ORDER BY created_at DESC`;
+    return rows.map(r => ({
+      id: r.id, organizationId: r.organization_id, name: r.name, keyPrefix: r.key_prefix,
+      scopes: r.scopes ?? [], lastUsedAt: ts(r.last_used_at), revokedAt: ts(r.revoked_at), createdAt: ts(r.created_at)!,
+    }));
+  }
+  async createApiKey(
+    orgId: string,
+    input: { name: string; keyPrefix: string; keyHash: string; scopes: ApiKeyScope[] },
+  ): Promise<ApiKeyRecord> {
+    const [r] = await this.sql`
+      INSERT INTO api_keys (organization_id, name, key_prefix, key_hash, scopes)
+      VALUES (${orgId}, ${input.name}, ${input.keyPrefix}, ${input.keyHash}, ${input.scopes})
+      RETURNING id, organization_id, name, key_prefix, scopes, last_used_at, revoked_at, created_at`;
+    return {
+      id: r!.id, organizationId: r!.organization_id, name: r!.name, keyPrefix: r!.key_prefix,
+      scopes: r!.scopes ?? [], lastUsedAt: ts(r!.last_used_at), revokedAt: ts(r!.revoked_at), createdAt: ts(r!.created_at)!,
+    };
+  }
+  async revokeApiKey(orgId: string, keyId: string): Promise<boolean> {
+    const rows = await this.sql`
+      UPDATE api_keys
+      SET revoked_at = now()
+      WHERE organization_id = ${orgId} AND id = ${keyId} AND revoked_at IS NULL
+      RETURNING id`;
+    return rows.length > 0;
+  }
+  async authenticateApiKey(keyHash: string): Promise<{ keyId: string; organizationId: string; scopes: ApiKeyScope[] } | null> {
+    const [r] = await this.sql`
+      UPDATE api_keys
+      SET last_used_at = now()
+      WHERE key_hash = ${keyHash} AND revoked_at IS NULL
+      RETURNING id, organization_id, scopes`;
+    return r ? { keyId: r.id, organizationId: r.organization_id, scopes: r.scopes ?? [] } : null;
+  }
+  async getOrganizationControls(orgId: string): Promise<OrganizationControls> {
+    const [r] = await this.sql`SELECT * FROM organization_controls WHERE organization_id = ${orgId}`;
+    if (!r) {
+      return {
+        organizationId: orgId,
+        dataRetentionDays: 90,
+        strictOriginCheck: true,
+        customRateLimitPerMin: 60,
+        handoverWebhookUrl: null,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    return {
+      organizationId: r.organization_id,
+      dataRetentionDays: Number(r.data_retention_days),
+      strictOriginCheck: Boolean(r.strict_origin_check),
+      customRateLimitPerMin: Number(r.custom_rate_limit_per_min),
+      handoverWebhookUrl: r.handover_webhook_url ?? null,
+      updatedAt: ts(r.updated_at)!,
+    };
+  }
+  async upsertOrganizationControls(
+    orgId: string,
+    input: { dataRetentionDays: number; strictOriginCheck: boolean; customRateLimitPerMin: number; handoverWebhookUrl: string | null },
+  ): Promise<OrganizationControls> {
+    const [r] = await this.sql`
+      INSERT INTO organization_controls (
+        organization_id, data_retention_days, strict_origin_check, custom_rate_limit_per_min, handover_webhook_url, updated_at
+      )
+      VALUES (
+        ${orgId}, ${input.dataRetentionDays}, ${input.strictOriginCheck}, ${input.customRateLimitPerMin}, ${input.handoverWebhookUrl}, now()
+      )
+      ON CONFLICT (organization_id) DO UPDATE SET
+        data_retention_days = EXCLUDED.data_retention_days,
+        strict_origin_check = EXCLUDED.strict_origin_check,
+        custom_rate_limit_per_min = EXCLUDED.custom_rate_limit_per_min,
+        handover_webhook_url = EXCLUDED.handover_webhook_url,
+        updated_at = now()
+      RETURNING *`;
+    return {
+      organizationId: r!.organization_id,
+      dataRetentionDays: Number(r!.data_retention_days),
+      strictOriginCheck: Boolean(r!.strict_origin_check),
+      customRateLimitPerMin: Number(r!.custom_rate_limit_per_min),
+      handoverWebhookUrl: r!.handover_webhook_url ?? null,
+      updatedAt: ts(r!.updated_at)!,
+    };
   }
   async createOrganizationWithOwner(input: { name: string; userId: string; planId?: PlanId }): Promise<Organization> {
     const cleanName = input.name.trim() || "My workspace";
@@ -92,6 +269,105 @@ export class PostgresStore implements DataStore {
         VALUES (${org!.id}, ${input.userId}, 'owner')`;
       return { id: org!.id, name: org!.name, planId: org!.plan_id, status: org!.status, createdAt: ts(org!.created_at)! };
     });
+  }
+
+  async getSubscription(orgId: string): Promise<Subscription | null> {
+    const [r] = await this.sql`SELECT * FROM subscriptions WHERE organization_id = ${orgId}`;
+    return r ? mapSub(r) : null;
+  }
+  async upsertSubscription(orgId: string, input: {
+    planId: PlanId;
+    billingCycle: BillingCycle;
+    status: SubscriptionStatus;
+    providerId: string | null;
+    providerCustomerId?: string | null;
+    providerSubscriptionId?: string | null;
+    currentPeriodStart: string;
+    currentPeriodEnd: string;
+    cancelAtPeriodEnd?: boolean;
+  }): Promise<Subscription> {
+    const [r] = await this.sql`
+      INSERT INTO subscriptions (
+        organization_id, plan_id, billing_cycle, status, provider_id,
+        provider_customer_id, provider_subscription_id,
+        current_period_start, current_period_end, cancel_at_period_end, updated_at
+      )
+      VALUES (
+        ${orgId}, ${input.planId}, ${input.billingCycle}, ${input.status}, ${input.providerId},
+        ${input.providerCustomerId ?? null}, ${input.providerSubscriptionId ?? null},
+        ${input.currentPeriodStart}, ${input.currentPeriodEnd}, ${input.cancelAtPeriodEnd ?? false}, now()
+      )
+      ON CONFLICT (organization_id) DO UPDATE SET
+        plan_id = EXCLUDED.plan_id,
+        billing_cycle = EXCLUDED.billing_cycle,
+        status = EXCLUDED.status,
+        provider_id = EXCLUDED.provider_id,
+        provider_customer_id = COALESCE(EXCLUDED.provider_customer_id, subscriptions.provider_customer_id),
+        provider_subscription_id = COALESCE(EXCLUDED.provider_subscription_id, subscriptions.provider_subscription_id),
+        current_period_start = EXCLUDED.current_period_start,
+        current_period_end = EXCLUDED.current_period_end,
+        cancel_at_period_end = EXCLUDED.cancel_at_period_end,
+        updated_at = now()
+      RETURNING *`;
+    return mapSub(r!);
+  }
+  async createBillingTransaction(orgId: string, input: {
+    planId: PlanId;
+    billingCycle: BillingCycle;
+    amountBdt: number;
+    currency?: string;
+    providerId: string;
+    providerReference?: string | null;
+    status: BillingTransactionStatus;
+    description: string;
+    paidAt?: string | null;
+  }): Promise<BillingTransaction> {
+    const [r] = await this.sql`
+      INSERT INTO billing_transactions (
+        organization_id, plan_id, billing_cycle, amount_bdt, currency,
+        provider_id, provider_reference, status, description, paid_at
+      )
+      VALUES (
+        ${orgId}, ${input.planId}, ${input.billingCycle}, ${input.amountBdt}, ${input.currency ?? "BDT"},
+        ${input.providerId}, ${input.providerReference ?? null}, ${input.status}, ${input.description}, ${input.paidAt ?? null}
+      )
+      RETURNING *`;
+    return mapBillingTx(r!);
+  }
+  async getBillingTransaction(orgId: string, transactionId: string): Promise<BillingTransaction | null> {
+    const [r] = await this.sql`
+      SELECT * FROM billing_transactions
+      WHERE organization_id = ${orgId} AND id = ${transactionId}`;
+    return r ? mapBillingTx(r) : null;
+  }
+  async getBillingTransactionByReference(providerReference: string): Promise<BillingTransaction | null> {
+    const [r] = await this.sql`
+      SELECT * FROM billing_transactions
+      WHERE provider_reference = ${providerReference}`;
+    return r ? mapBillingTx(r) : null;
+  }
+  async updateBillingTransactionStatus(
+    orgId: string,
+    transactionId: string,
+    status: BillingTransactionStatus,
+    patch?: { paidAt?: string | null; providerReference?: string | null },
+  ): Promise<BillingTransaction | null> {
+    const [r] = await this.sql`
+      UPDATE billing_transactions
+      SET status = ${status},
+          paid_at = CASE WHEN ${patch?.paidAt !== undefined} THEN ${patch?.paidAt ?? null} ELSE paid_at END,
+          provider_reference = CASE WHEN ${patch?.providerReference !== undefined} THEN ${patch?.providerReference ?? null} ELSE provider_reference END
+      WHERE organization_id = ${orgId} AND id = ${transactionId}
+      RETURNING *`;
+    return r ? mapBillingTx(r) : null;
+  }
+  async listBillingTransactions(orgId: string, limit = 25): Promise<BillingTransaction[]> {
+    const rows = await this.sql`
+      SELECT * FROM billing_transactions
+      WHERE organization_id = ${orgId}
+      ORDER BY created_at DESC
+      LIMIT ${limit}`;
+    return rows.map(mapBillingTx);
   }
 
   async listWebsites(orgId: string) {

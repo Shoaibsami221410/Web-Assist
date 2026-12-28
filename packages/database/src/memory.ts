@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { cosine, tokenize } from "@webassist/ai-core";
 import type {
-  ChunkInput, Conversation, KnowledgeDocument, KnowledgeJob, Membership, Message, Organization, PlanId, RetrievedChunk, UnansweredQuestion,
-  UsageEvent, Website,
+  ApiKeyRecord, ApiKeyScope, BillingCycle, BillingTransaction, BillingTransactionStatus, ChunkInput, Conversation,
+  KnowledgeDocument, KnowledgeJob, Membership, Message, Organization, OrganizationControls, PlanId, RetrievedChunk,
+  Role, Subscription, SubscriptionStatus, TeamInvitation, UnansweredQuestion, UsageEvent, Website,
 } from "@webassist/types";
 import { ActiveKnowledgeJobError, PlanLimitError, type DataStore } from "./store";
 import { seedMemoryStore } from "./seed";
@@ -31,11 +32,151 @@ export class MemoryStore implements DataStore {
   messages = new Map<string, Message>();
   usage: StoredUsage[] = [];
   usageReservations = new Map<string, StoredUsageReservation>();
+  subscriptions = new Map<string, Subscription>();
+  billingTransactions = new Map<string, BillingTransaction>();
+  teamInvitations = new Map<string, TeamInvitation>();
+  apiKeys = new Map<string, ApiKeyRecord & { keyHash: string }>();
+  controls = new Map<string, OrganizationControls>();
   unanswered: UnansweredQuestion[] = [];
   auditLog: { organizationId: string | null; actorId: string | null; action: string; resource?: string; createdAt: string }[] = [];
 
   async getOrganization(orgId: string) { return this.orgs.get(orgId) ?? null; }
+  async updateOrganizationPlan(orgId: string, planId: PlanId) {
+    const org = this.orgs.get(orgId);
+    if (!org) return null;
+    const updated = { ...org, planId };
+    this.orgs.set(orgId, updated);
+    return updated;
+  }
   async getMembershipsForUser(userId: string) { return this.members.filter(m => m.userId === userId); }
+  async listOrganizationMembers(orgId: string) {
+    return this.members.filter(m => m.organizationId === orgId);
+  }
+  async countOrganizationMembers(orgId: string) {
+    return this.members.filter(m => m.organizationId === orgId).length;
+  }
+  async updateOrganizationMemberRole(orgId: string, userId: string, role: Exclude<Role, "owner">) {
+    const idx = this.members.findIndex(m => m.organizationId === orgId && m.userId === userId);
+    if (idx === -1 || this.members[idx]!.role === "owner") return null;
+    this.members[idx] = { ...this.members[idx]!, role };
+    return this.members[idx]!;
+  }
+  async removeOrganizationMember(orgId: string, userId: string) {
+    const idx = this.members.findIndex(m => m.organizationId === orgId && m.userId === userId);
+    if (idx === -1 || this.members[idx]!.role === "owner") return false;
+    this.members.splice(idx, 1);
+    return true;
+  }
+  async listTeamInvitations(orgId: string) {
+    this.teamInvitations ??= new Map();
+    return [...this.teamInvitations.values()]
+      .filter(inv => inv.organizationId === orgId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+  async createTeamInvitation(
+    orgId: string,
+    input: { email: string; role: Exclude<Role, "owner">; invitedBy: string },
+    maxSeats: number,
+  ): Promise<TeamInvitation> {
+    this.teamInvitations ??= new Map();
+    const memberCount = this.members.filter(m => m.organizationId === orgId).length;
+    const pendingInvites = [...this.teamInvitations.values()].filter(
+      inv => inv.organizationId === orgId && inv.status === "pending",
+    );
+    if (pendingInvites.some(inv => inv.email.toLowerCase() === input.email.toLowerCase())) {
+      throw new Error("An invitation is already pending for this email address");
+    }
+    if (memberCount + pendingInvites.length >= maxSeats) {
+      throw new PlanLimitError("team seats", maxSeats);
+    }
+    const createdAt = now();
+    const inv: TeamInvitation = {
+      id: randomUUID(),
+      organizationId: orgId,
+      email: input.email.toLowerCase(),
+      role: input.role,
+      status: "pending",
+      invitedBy: input.invitedBy,
+      createdAt,
+      expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+    };
+    this.teamInvitations.set(inv.id, inv);
+    return inv;
+  }
+  async revokeTeamInvitation(orgId: string, invitationId: string) {
+    this.teamInvitations ??= new Map();
+    const inv = this.teamInvitations.get(invitationId);
+    if (!inv || inv.organizationId !== orgId || inv.status !== "pending") return false;
+    this.teamInvitations.set(invitationId, { ...inv, status: "revoked" });
+    return true;
+  }
+  async listApiKeys(orgId: string): Promise<ApiKeyRecord[]> {
+    this.apiKeys ??= new Map();
+    return [...this.apiKeys.values()]
+      .filter(k => k.organizationId === orgId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(({ keyHash: _hash, ...pub }) => pub);
+  }
+  async createApiKey(
+    orgId: string,
+    input: { name: string; keyPrefix: string; keyHash: string; scopes: ApiKeyScope[] },
+  ): Promise<ApiKeyRecord> {
+    this.apiKeys ??= new Map();
+    const rec: ApiKeyRecord & { keyHash: string } = {
+      id: randomUUID(),
+      organizationId: orgId,
+      name: input.name,
+      keyPrefix: input.keyPrefix,
+      keyHash: input.keyHash,
+      scopes: input.scopes,
+      lastUsedAt: null,
+      revokedAt: null,
+      createdAt: now(),
+    };
+    this.apiKeys.set(rec.id, rec);
+    const { keyHash: _hash, ...pub } = rec;
+    return pub;
+  }
+  async revokeApiKey(orgId: string, keyId: string) {
+    this.apiKeys ??= new Map();
+    const rec = this.apiKeys.get(keyId);
+    if (!rec || rec.organizationId !== orgId || rec.revokedAt) return false;
+    this.apiKeys.set(keyId, { ...rec, revokedAt: now() });
+    return true;
+  }
+  async authenticateApiKey(keyHash: string) {
+    this.apiKeys ??= new Map();
+    const rec = [...this.apiKeys.values()].find(k => k.keyHash === keyHash && !k.revokedAt);
+    if (!rec) return null;
+    this.apiKeys.set(rec.id, { ...rec, lastUsedAt: now() });
+    return { keyId: rec.id, organizationId: rec.organizationId, scopes: rec.scopes };
+  }
+  async getOrganizationControls(orgId: string): Promise<OrganizationControls> {
+    this.controls ??= new Map();
+    return (
+      this.controls.get(orgId) ?? {
+        organizationId: orgId,
+        dataRetentionDays: 90,
+        strictOriginCheck: true,
+        customRateLimitPerMin: 60,
+        handoverWebhookUrl: null,
+        updatedAt: now(),
+      }
+    );
+  }
+  async upsertOrganizationControls(
+    orgId: string,
+    input: { dataRetentionDays: number; strictOriginCheck: boolean; customRateLimitPerMin: number; handoverWebhookUrl: string | null },
+  ): Promise<OrganizationControls> {
+    this.controls ??= new Map();
+    const next: OrganizationControls = {
+      organizationId: orgId,
+      ...input,
+      updatedAt: now(),
+    };
+    this.controls.set(orgId, next);
+    return next;
+  }
   async createOrganizationWithOwner(input: { name: string; userId: string; planId?: PlanId }): Promise<Organization> {
     const org: Organization = {
       id: randomUUID(),
@@ -47,6 +188,106 @@ export class MemoryStore implements DataStore {
     this.orgs.set(org.id, org);
     this.members.push({ organizationId: org.id, userId: input.userId, role: "owner" });
     return org;
+  }
+
+  async getSubscription(orgId: string) {
+    this.subscriptions ??= new Map();
+    return this.subscriptions.get(orgId) ?? null;
+  }
+  async upsertSubscription(orgId: string, input: {
+    planId: PlanId;
+    billingCycle: BillingCycle;
+    status: SubscriptionStatus;
+    providerId: string | null;
+    providerCustomerId?: string | null;
+    providerSubscriptionId?: string | null;
+    currentPeriodStart: string;
+    currentPeriodEnd: string;
+    cancelAtPeriodEnd?: boolean;
+  }): Promise<Subscription> {
+    this.subscriptions ??= new Map();
+    const existing = this.subscriptions.get(orgId);
+    const timestamp = now();
+    const sub: Subscription = {
+      id: existing?.id ?? randomUUID(),
+      organizationId: orgId,
+      planId: input.planId,
+      billingCycle: input.billingCycle,
+      status: input.status,
+      providerId: input.providerId,
+      providerCustomerId: input.providerCustomerId ?? existing?.providerCustomerId ?? null,
+      providerSubscriptionId: input.providerSubscriptionId ?? existing?.providerSubscriptionId ?? null,
+      currentPeriodStart: input.currentPeriodStart,
+      currentPeriodEnd: input.currentPeriodEnd,
+      cancelAtPeriodEnd: input.cancelAtPeriodEnd ?? false,
+      createdAt: existing?.createdAt ?? timestamp,
+      updatedAt: timestamp,
+    };
+    this.subscriptions.set(orgId, sub);
+    return sub;
+  }
+  async createBillingTransaction(orgId: string, input: {
+    planId: PlanId;
+    billingCycle: BillingCycle;
+    amountBdt: number;
+    currency?: string;
+    providerId: string;
+    providerReference?: string | null;
+    status: BillingTransactionStatus;
+    description: string;
+    paidAt?: string | null;
+  }): Promise<BillingTransaction> {
+    this.billingTransactions ??= new Map();
+    const tx: BillingTransaction = {
+      id: randomUUID(),
+      organizationId: orgId,
+      planId: input.planId,
+      billingCycle: input.billingCycle,
+      amountBdt: input.amountBdt,
+      currency: input.currency ?? "BDT",
+      providerId: input.providerId,
+      providerReference: input.providerReference ?? null,
+      status: input.status,
+      description: input.description,
+      paidAt: input.paidAt ?? null,
+      createdAt: now(),
+    };
+    this.billingTransactions.set(tx.id, tx);
+    return tx;
+  }
+  async getBillingTransaction(orgId: string, transactionId: string) {
+    this.billingTransactions ??= new Map();
+    const tx = this.billingTransactions.get(transactionId);
+    return tx && tx.organizationId === orgId ? tx : null;
+  }
+  async getBillingTransactionByReference(providerReference: string) {
+    this.billingTransactions ??= new Map();
+    return [...this.billingTransactions.values()].find(tx => tx.providerReference === providerReference) ?? null;
+  }
+  async updateBillingTransactionStatus(
+    orgId: string,
+    transactionId: string,
+    status: BillingTransactionStatus,
+    patch?: { paidAt?: string | null; providerReference?: string | null },
+  ) {
+    this.billingTransactions ??= new Map();
+    const tx = await this.getBillingTransaction(orgId, transactionId);
+    if (!tx) return null;
+    const updated: BillingTransaction = {
+      ...tx,
+      status,
+      ...(patch?.paidAt !== undefined ? { paidAt: patch.paidAt } : {}),
+      ...(patch?.providerReference !== undefined ? { providerReference: patch.providerReference } : {}),
+    };
+    this.billingTransactions.set(transactionId, updated);
+    return updated;
+  }
+  async listBillingTransactions(orgId: string, limit = 25) {
+    this.billingTransactions ??= new Map();
+    return [...this.billingTransactions.values()]
+      .filter(tx => tx.organizationId === orgId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit);
   }
 
   async listWebsites(orgId: string) {

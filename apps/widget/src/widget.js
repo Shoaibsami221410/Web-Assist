@@ -832,9 +832,10 @@
   form.append(label, input, sendBtn);
 
   const footerMeta = make("div", "footer-meta");
+  const brandBadge = make("span", "", "WebAssist AI");
   footerMeta.append(
     make("span", "", "Answers come from verified policies"),
-    make("span", "", "WebAssist AI"),
+    brandBadge,
   );
   composerWrap.append(form, footerMeta);
 
@@ -983,6 +984,7 @@
     launcherSub.hidden = !customSubtext;
     launcher.setAttribute("aria-label", "Open chat with " + assistantName);
     panel.setAttribute("aria-label", "Chat with " + assistantName);
+    brandBadge.hidden = appearance.showBranding === false;
     host.dataset.ready = "true";
   }
 
@@ -1000,6 +1002,7 @@
       launcherLabel: config.launcherLabel,
       launcherSubtext: config.launcherSubtext,
       assistantName: config.assistantName,
+      showBranding: config.showBranding !== false,
     };
     applyAppearance(appearance);
     setCachedAppearance(appearance);

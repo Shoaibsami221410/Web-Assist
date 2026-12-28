@@ -5,6 +5,7 @@ export * from "./config";
 export * from "./errors";
 export * from "./billing/plans";
 export * from "./billing/provider";
+export * from "./billing/sslcommerz";
 export * from "./evaluation";
 export * from "./evaluation-runner";
 export * from "./knowledge/url-guard";

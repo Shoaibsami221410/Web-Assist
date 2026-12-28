@@ -5,6 +5,19 @@
 
 export type Role = "owner" | "admin" | "agent" | "viewer";
 export type PlanId = "free" | "starter" | "growth" | "business";
+export type BillingCycle = "monthly" | "annual";
+export type SubscriptionStatus = "active" | "pending" | "past_due" | "canceled";
+export type BillingTransactionStatus = "pending" | "paid" | "failed" | "refunded" | "canceled";
+export type PlanFeatureKey =
+  | "websiteCrawling"
+  | "fileUpload"
+  | "humanHandover"
+  | "advancedAnalytics"
+  | "removeBranding"
+  | "apiAccess"
+  | "advancedControls";
+export type ApiKeyScope = "conversations:read" | "knowledge:read" | "usage:read";
+export type TeamInvitationStatus = "pending" | "accepted" | "revoked";
 
 export interface Organization {
   id: string;
@@ -14,10 +27,73 @@ export interface Organization {
   createdAt: string;
 }
 
+export interface Subscription {
+  id: string;
+  organizationId: string;
+  planId: PlanId;
+  billingCycle: BillingCycle;
+  status: SubscriptionStatus;
+  providerId: string | null;
+  providerCustomerId: string | null;
+  providerSubscriptionId: string | null;
+  currentPeriodStart: string;
+  currentPeriodEnd: string;
+  cancelAtPeriodEnd: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BillingTransaction {
+  id: string;
+  organizationId: string;
+  planId: PlanId;
+  billingCycle: BillingCycle;
+  amountBdt: number;
+  currency: string;
+  providerId: string;
+  providerReference: string | null;
+  status: BillingTransactionStatus;
+  description: string;
+  paidAt: string | null;
+  createdAt: string;
+}
+
 export interface Membership {
   organizationId: string;
   userId: string;
   role: Role;
+  createdAt?: string;
+}
+
+export interface TeamInvitation {
+  id: string;
+  organizationId: string;
+  email: string;
+  role: Exclude<Role, "owner">;
+  status: TeamInvitationStatus;
+  invitedBy: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface ApiKeyRecord {
+  id: string;
+  organizationId: string;
+  name: string;
+  keyPrefix: string;
+  scopes: ApiKeyScope[];
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface OrganizationControls {
+  organizationId: string;
+  dataRetentionDays: number;
+  strictOriginCheck: boolean;
+  customRateLimitPerMin: number;
+  handoverWebhookUrl: string | null;
+  updatedAt: string;
 }
 
 export type LauncherIcon = "chat" | "sparkle" | "headset" | "robot" | "store";
@@ -199,6 +275,7 @@ export interface PublicWidgetConfig {
   widgetTheme: WidgetTheme;
   suggestedQuestions: string[];
   handoverEnabled: boolean;
+  showBranding: boolean;
   sessionToken: string;
   sessionExpiresAt: number;
 }

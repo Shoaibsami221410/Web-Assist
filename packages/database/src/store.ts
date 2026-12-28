@@ -1,6 +1,8 @@
 import type {
-  ChunkInput, Conversation, ConversationStatus, DocumentStatus, KnowledgeDocument, KnowledgeJob, KnowledgeJobStatus, Membership, Message, MessageRole,
-  MessageSource, Organization, PlanId, RetrievedChunk, SourceType, UnansweredQuestion, UnansweredReason, UsageEvent, Website,
+  ApiKeyRecord, ApiKeyScope, BillingCycle, BillingTransaction, BillingTransactionStatus, ChunkInput, Conversation,
+  ConversationStatus, DocumentStatus, KnowledgeDocument, KnowledgeJob, KnowledgeJobStatus, Membership, Message,
+  MessageRole, MessageSource, Organization, OrganizationControls, PlanId, RetrievedChunk, Role, SourceType,
+  Subscription, SubscriptionStatus, TeamInvitation, UnansweredQuestion, UnansweredReason, UsageEvent, Website,
   WidgetSettings,
 } from "@webassist/types";
 
@@ -12,10 +14,74 @@ import type {
 export interface DataStore {
   readonly kind: "memory" | "postgres";
 
-  // Tenancy
+  // Tenancy & Team
   getOrganization(orgId: string): Promise<Organization | null>;
+  updateOrganizationPlan(orgId: string, planId: PlanId): Promise<Organization | null>;
   getMembershipsForUser(userId: string): Promise<Membership[]>;
+  listOrganizationMembers(orgId: string): Promise<Membership[]>;
+  countOrganizationMembers(orgId: string): Promise<number>;
+  updateOrganizationMemberRole(orgId: string, userId: string, role: Exclude<Role, "owner">): Promise<Membership | null>;
+  removeOrganizationMember(orgId: string, userId: string): Promise<boolean>;
+  listTeamInvitations(orgId: string): Promise<TeamInvitation[]>;
+  createTeamInvitation(orgId: string, input: {
+    email: string;
+    role: Exclude<Role, "owner">;
+    invitedBy: string;
+  }, maxSeats: number): Promise<TeamInvitation>;
+  revokeTeamInvitation(orgId: string, invitationId: string): Promise<boolean>;
   createOrganizationWithOwner(input: { name: string; userId: string; planId?: PlanId }): Promise<Organization>;
+
+  // API Access & Advanced Controls
+  listApiKeys(orgId: string): Promise<ApiKeyRecord[]>;
+  createApiKey(orgId: string, input: {
+    name: string;
+    keyPrefix: string;
+    keyHash: string;
+    scopes: ApiKeyScope[];
+  }): Promise<ApiKeyRecord>;
+  revokeApiKey(orgId: string, keyId: string): Promise<boolean>;
+  authenticateApiKey(keyHash: string): Promise<{ keyId: string; organizationId: string; scopes: ApiKeyScope[] } | null>;
+  getOrganizationControls(orgId: string): Promise<OrganizationControls>;
+  upsertOrganizationControls(orgId: string, input: {
+    dataRetentionDays: number;
+    strictOriginCheck: boolean;
+    customRateLimitPerMin: number;
+    handoverWebhookUrl: string | null;
+  }): Promise<OrganizationControls>;
+
+  // Billing
+  getSubscription(orgId: string): Promise<Subscription | null>;
+  upsertSubscription(orgId: string, input: {
+    planId: PlanId;
+    billingCycle: BillingCycle;
+    status: SubscriptionStatus;
+    providerId: string | null;
+    providerCustomerId?: string | null;
+    providerSubscriptionId?: string | null;
+    currentPeriodStart: string;
+    currentPeriodEnd: string;
+    cancelAtPeriodEnd?: boolean;
+  }): Promise<Subscription>;
+  createBillingTransaction(orgId: string, input: {
+    planId: PlanId;
+    billingCycle: BillingCycle;
+    amountBdt: number;
+    currency?: string;
+    providerId: string;
+    providerReference?: string | null;
+    status: BillingTransactionStatus;
+    description: string;
+    paidAt?: string | null;
+  }): Promise<BillingTransaction>;
+  getBillingTransaction(orgId: string, transactionId: string): Promise<BillingTransaction | null>;
+  getBillingTransactionByReference(providerReference: string): Promise<BillingTransaction | null>;
+  updateBillingTransactionStatus(
+    orgId: string,
+    transactionId: string,
+    status: BillingTransactionStatus,
+    patch?: { paidAt?: string | null; providerReference?: string | null },
+  ): Promise<BillingTransaction | null>;
+  listBillingTransactions(orgId: string, limit?: number): Promise<BillingTransaction[]>;
 
   // Websites
   listWebsites(orgId: string): Promise<Website[]>;
