@@ -21,6 +21,8 @@
     "evaluate": "tsx scripts/evaluate.ts",
     "typecheck": "tsc --noEmit -p tsconfig.base.json && npm run typecheck -w @webassist/dashboard",
     "db:up": "docker compose up -d",
+    "db:migrate": "tsx scripts/db-migrate.ts",
+    "db:check": "tsx scripts/db-migrate.ts --check",
     "db:reset": "bash supabase/tests/run-local.sh"
   },
   "devDependencies": {

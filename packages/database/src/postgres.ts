@@ -39,7 +39,15 @@ export class PostgresStore implements DataStore {
   constructor(private sql: postgres.Sql) {}
 
   static fromUrl(url: string) {
-    return new PostgresStore(postgres(url, { max: 10, idle_timeout: 20, prepare: false }));
+    const isLocal = /^postgres(ql)?:\/\/[^/]*@(localhost|127\.0\.0\.1|\[::1\])/i.test(url);
+    return new PostgresStore(
+      postgres(url, {
+        max: 10,
+        idle_timeout: 20,
+        prepare: false,
+        ...(isLocal ? {} : { ssl: "require" }),
+      }),
+    );
   }
 
   async getOrganization(orgId: string): Promise<Organization | null> {
