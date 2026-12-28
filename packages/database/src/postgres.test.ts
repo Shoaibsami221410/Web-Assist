@@ -390,13 +390,14 @@ function createTransactionalPgHarness(options?: {
       return [];
     }
 
-    // 11. UPDATE documents SET version = GREATEST(version, ?)
+    // 11. UPDATE documents SET version = GREATEST(version, ?), chunk_count = ?
     if (text.startsWith("UPDATE documents SET version = GREATEST")) {
-      const [version, orgId, documentId] = values as [number, string, string];
+      const [version, chunkCount, orgId, documentId] = values as [number, number, string, string];
       stage((s) => {
         const doc = s.documents.get(documentId);
         if (doc && doc.organization_id === orgId) {
           doc.version = Math.max(doc.version, version);
+          doc.chunk_count = chunkCount;
         }
       });
       return [];
@@ -1109,6 +1110,29 @@ describe.skipIf(!livePgUrl)("Real PostgreSQL live concurrency & rollback verific
                count(*) FILTER (WHERE status = 'queued')::int AS queued
         FROM knowledge_jobs WHERE organization_id = ${org.id} AND document_id = ${doc.id}`;
       expect(jobHistoryRow).toEqual({ total: 2, failed: 1, queued: 1 });
+
+      // 8. Real PostgreSQL abandoned stale 'queued' job recovery + crash between replaceChunks & updateDocument
+      await sql`
+        UPDATE knowledge_jobs
+        SET queued_at = now() - interval '30 minutes'
+        WHERE id = ${retryJob.id} AND organization_id = ${org.id}`;
+      expect(await store.recoverStaleKnowledgeJobs(15)).toBeGreaterThanOrEqual(1);
+
+      // Simulate crash right after replaceChunks(v2) before updateDocument:
+      await store.replaceChunks(org.id, site.id, doc.id, 2, v1Chunks);
+      const docMidCrash = await store.getDocument(org.id, doc.id);
+      expect(docMidCrash?.version).toBe(2);
+      expect(docMidCrash?.chunkCount).toBe(2);
+
+      // Subsequent retry (v3) replaces chunks cleanly with zero duplicates and marks indexed
+      await store.replaceChunks(org.id, site.id, doc.id, 3, v1Chunks);
+      await store.updateDocument(org.id, doc.id, { status: "indexed", error: null, version: 3, chunkCount: 2 });
+      const [finalChunks] = await sql`
+        SELECT count(*)::int AS n, count(*) FILTER (WHERE is_active)::int AS active
+        FROM knowledge_chunks WHERE organization_id = ${org.id} AND document_id = ${doc.id}`;
+      expect(finalChunks).toEqual({ n: 2, active: 2 });
+      expect((await store.getDocument(org.id, doc.id))?.status).toBe("indexed");
+      expect((await store.getDocument(org.id, doc.id))?.error).toBeNull();
     } finally {
       // Clean up temporary test org (ON DELETE CASCADE removes all child rows)
       if (createdOrgId) {

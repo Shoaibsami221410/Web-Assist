@@ -159,14 +159,19 @@ export class MemoryStore implements DataStore {
 
   async recoverStaleKnowledgeJobs(olderThanMinutes = 15): Promise<number> {
     const cutoff = Date.now() - olderThanMinutes * 60_000;
-    const message = "Processing timed out after worker interruption. Ready to re-sync.";
+    const processingMsg = "Processing timed out after worker interruption. Ready to re-sync.";
+    const queuedMsg = "Queued job expired before starting. Ready to re-sync.";
     let recovered = 0;
     for (const [id, job] of this.knowledgeJobs.entries()) {
-      if (job.status !== "processing" || !job.startedAt) continue;
-      if (new Date(job.startedAt).getTime() >= cutoff) continue;
+      const isStaleProcessing =
+        job.status === "processing" && job.startedAt && new Date(job.startedAt).getTime() < cutoff;
+      const isStaleQueued =
+        job.status === "queued" && new Date(job.queuedAt).getTime() < cutoff;
+      if (!isStaleProcessing && !isStaleQueued) continue;
+      const message = isStaleProcessing ? processingMsg : queuedMsg;
       this.knowledgeJobs.set(id, { ...job, status: "failed", error: message, completedAt: now() });
       const doc = this.documents.get(job.documentId);
-      if (doc && doc.organizationId === job.organizationId && doc.status === "processing") {
+      if (doc && doc.organizationId === job.organizationId && (doc.status === "processing" || doc.status === "queued")) {
         this.documents.set(doc.id, { ...doc, status: "failed", error: message });
       }
       recovered += 1;

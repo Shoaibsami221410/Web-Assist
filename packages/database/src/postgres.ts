@@ -214,26 +214,35 @@ export class PostgresStore implements DataStore {
       WHERE organization_id = ${orgId} AND id = ${id}`;
   }
   async recoverStaleKnowledgeJobs(olderThanMinutes = 15): Promise<number> {
-    const timeoutMessage = "Processing timed out after worker interruption. Ready to re-sync.";
+    const processingTimeoutMsg = "Processing timed out after worker interruption. Ready to re-sync.";
+    const queuedTimeoutMsg = "Queued job expired before starting. Ready to re-sync.";
     return this.begin(async tx => {
       const stale = await tx`
-        SELECT id, organization_id, document_id
+        SELECT id, organization_id, document_id, status
         FROM knowledge_jobs
-        WHERE status = 'processing'
+        WHERE (
+          status = 'processing'
           AND started_at IS NOT NULL
           AND started_at < now() - (${olderThanMinutes}::int * interval '1 minute')
+        ) OR (
+          status = 'queued'
+          AND queued_at < now() - (${olderThanMinutes}::int * interval '1 minute')
+        )
         FOR UPDATE SKIP LOCKED`;
       if (!stale.length) return 0;
 
       for (const row of stale) {
+        const msg = row.status === "processing" ? processingTimeoutMsg : queuedTimeoutMsg;
         await tx`
           UPDATE knowledge_jobs
-          SET status = 'failed', error = ${timeoutMessage}, completed_at = now()
+          SET status = 'failed', error = ${msg}, completed_at = now()
           WHERE id = ${row.id} AND organization_id = ${row.organization_id}`;
         await tx`
           UPDATE documents
-          SET status = 'failed', error = ${timeoutMessage}
-          WHERE id = ${row.document_id} AND organization_id = ${row.organization_id} AND status = 'processing'`;
+          SET status = 'failed', error = ${msg}
+          WHERE id = ${row.document_id}
+            AND organization_id = ${row.organization_id}
+            AND status IN ('processing', 'queued')`;
       }
       return stale.length;
     });
@@ -282,7 +291,7 @@ export class PostgresStore implements DataStore {
                WHERE organization_id = ${orgId} AND document_id = ${documentId} AND document_version = ${version}`;
       await tx`DELETE FROM knowledge_chunks
                WHERE organization_id = ${orgId} AND document_id = ${documentId} AND document_version <> ${version}`;
-      await tx`UPDATE documents SET version = GREATEST(version, ${version})
+      await tx`UPDATE documents SET version = GREATEST(version, ${version}), chunk_count = ${chunks.length}
                WHERE organization_id = ${orgId} AND id = ${documentId}`;
     });
   }

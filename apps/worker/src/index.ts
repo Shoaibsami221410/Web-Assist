@@ -1,11 +1,19 @@
 import { UnrecoverableError, Worker } from "bullmq";
 import IORedis from "ioredis";
-import { ingestDocument, isRetryableIngestionError, KNOWLEDGE_QUEUE_NAME } from "@webassist/core";
+import {
+  computeRetryDelayMs,
+  ingestDocument,
+  isRetryableIngestionError,
+  KNOWLEDGE_QUEUE_NAME,
+  retryPolicyFromEnv,
+} from "@webassist/core";
 import { createStore } from "@webassist/database";
 import { knowledgeJobPayloadSchema } from "@webassist/validation";
 
 const connectionUrl = process.env.REDIS_URL ?? "redis://localhost:6379";
-const staleTimeoutMinutes = Number(process.env.KNOWLEDGE_JOB_STALE_MINUTES ?? 15);
+const staleTimeoutMinutes = Math.max(1, Number(process.env.KNOWLEDGE_JOB_STALE_MINUTES ?? 15) || 15);
+const concurrency = Math.max(1, Number(process.env.WORKER_CONCURRENCY ?? 2) || 2);
+const policy = retryPolicyFromEnv();
 const store = createStore();
 
 const connection = new IORedis(connectionUrl, {
@@ -21,7 +29,7 @@ async function runStaleRecovery() {
   try {
     const recovered = await store.recoverStaleKnowledgeJobs(staleTimeoutMinutes);
     if (recovered > 0) {
-      console.warn("Recovered stale processing knowledge jobs", { recovered, staleTimeoutMinutes });
+      console.warn("Recovered stale knowledge jobs", { recovered, staleTimeoutMinutes });
     }
   } catch (error) {
     console.error("Stale knowledge job recovery sweep failed", {
@@ -44,12 +52,23 @@ const worker = new Worker(
       return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : "Knowledge indexing failed";
-      const attempts = Number(job.opts.attempts ?? 1);
+      const attempts = Number(job.opts.attempts ?? policy.maxAttempts);
       const retryable = isRetryableIngestionError(error);
-      const retrying = retryable && job.attemptsMade + 1 < attempts;
+      const attemptNumber = job.attemptsMade + 1;
+      const retrying = retryable && attemptNumber < attempts;
       const statusMessage = retrying
-        ? `Retrying (attempt ${job.attemptsMade + 1}/${attempts}): ${message}`
+        ? `Retrying (attempt ${attemptNumber}/${attempts}): ${message}`
         : message;
+
+      if (retrying) {
+        console.warn("Retrying BullMQ knowledge job", {
+          jobId: knowledgeJobId,
+          documentId,
+          attempt: attemptNumber,
+          maxAttempts: attempts,
+          reason: message,
+        });
+      }
 
       await store.updateKnowledgeJobStatus(
         organizationId,
@@ -72,10 +91,14 @@ const worker = new Worker(
   },
   {
     connection,
-    concurrency: Number(process.env.WORKER_CONCURRENCY ?? 2),
+    concurrency,
     lockDuration: 60_000,
     stalledInterval: 30_000,
     maxStalledCount: 2,
+    settings: {
+      backoffStrategy: (attemptsMade: number) =>
+        computeRetryDelayMs(attemptsMade, policy.baseDelayMs, policy.maxDelayMs),
+    },
   },
 );
 
@@ -96,7 +119,12 @@ worker.on("error", (error) => {
 });
 
 worker.on("ready", () => {
-  console.log("Knowledge worker ready");
+  console.log("Knowledge worker ready", {
+    queue: KNOWLEDGE_QUEUE_NAME,
+    concurrency,
+    staleTimeoutMinutes,
+    retryPolicy: policy,
+  });
   void runStaleRecovery();
 });
 

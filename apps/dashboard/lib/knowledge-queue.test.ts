@@ -144,9 +144,11 @@ describe("local knowledge queue", () => {
     expect(isRetryableIngestionError(new Error("PDF and DOCX parsing is not available yet."))).toBe(false);
     expect(isRetryableIngestionError(new Error("Blocked private IP range"))).toBe(false);
 
-    expect(computeRetryDelayMs(1, 1000, () => 0)).toBe(1000);
-    expect(computeRetryDelayMs(2, 1000, () => 0)).toBe(2000);
-    expect(computeRetryDelayMs(3, 1000, () => 0.5)).toBe(4125);
+    expect(computeRetryDelayMs(1, 1000, 30_000, () => 0)).toBe(1000);
+    expect(computeRetryDelayMs(2, 1000, 30_000, () => 0)).toBe(2000);
+    expect(computeRetryDelayMs(3, 1000, 30_000, () => 0.5)).toBe(4125);
+    // Respects maxDelayMs cap
+    expect(computeRetryDelayMs(10, 1000, 5000, () => 0.99)).toBeLessThanOrEqual(5000);
   });
 
   it("clears stale error messages on retry recovery and marks failed after exhausting retries", async () => {
@@ -233,6 +235,84 @@ describe("local knowledge queue", () => {
     const job2 = await store.createKnowledgeJob(DEMO.orgId, DEMO.websiteId, doc.id);
     expect(job2.id).not.toBe(job1.id);
     expect(store.knowledgeJobs.has(job1.id)).toBe(true);
+  });
+
+  it("handles ambiguous Redis enqueue confirmation without creating duplicate active jobs", async () => {
+    const store = new MemoryStore();
+    seedMemoryStore(store);
+    const doc = await store.createDocument(DEMO.orgId, {
+      websiteId: DEMO.websiteId,
+      title: "Ambiguous enqueue doc",
+      sourceType: "faq",
+      sourceUri: null,
+      rawText: "# Enqueue\n\nNetwork dropped during Redis ack.",
+    });
+
+    await expect(
+      enqueueKnowledgeDocument(store, DEMO.orgId, doc.id, {
+        enqueueBullMq: async () => {
+          throw new Error("Connection timeout waiting for Redis ack");
+        },
+      }),
+    ).rejects.toThrow("Connection timeout");
+
+    // DB job stays 'queued' so an immediate duplicate enqueue does NOT spawn a second active job
+    const jobsAfterTimeout = [...store.knowledgeJobs.values()].filter((j) => j.documentId === doc.id);
+    expect(jobsAfterTimeout).toHaveLength(1);
+    expect(jobsAfterTimeout[0]?.status).toBe("queued");
+
+    const duplicateResult = await enqueueKnowledgeDocument(store, DEMO.orgId, doc.id, {
+      enqueueBullMq: async () => {},
+    });
+    expect(duplicateResult).toBe(jobsAfterTimeout[0]?.id);
+
+    // Once stale, recoverStaleKnowledgeJobs expires the abandoned queued job so re-sync can proceed
+    store.knowledgeJobs.set(jobsAfterTimeout[0]!.id, {
+      ...jobsAfterTimeout[0]!,
+      queuedAt: new Date(Date.now() - 30 * 60_000).toISOString(),
+    });
+    expect(await store.recoverStaleKnowledgeJobs(15)).toBe(1);
+    expect(store.knowledgeJobs.get(jobsAfterTimeout[0]!.id)?.status).toBe("failed");
+  });
+
+  it("recovers cleanly from a crash between replaceChunks and document status update", async () => {
+    vi.stubEnv("REDIS_URL", "");
+    const store = new MemoryStore();
+    seedMemoryStore(store);
+    const doc = await store.createDocument(DEMO.orgId, {
+      websiteId: DEMO.websiteId,
+      title: "Mid-commit crash doc",
+      sourceType: "faq",
+      sourceUri: null,
+      rawText: "# Crash\n\nChunks committed before crash.",
+    });
+
+    let attempt = 0;
+    const jobId = await enqueueKnowledgeDocument(store, DEMO.orgId, doc.id, {
+      maxAttempts: 3,
+      baseDelayMs: 5,
+      ingestFn: async (s, orgId, docId) => {
+        attempt += 1;
+        await s.replaceChunks(orgId, DEMO.websiteId, docId, attempt, [
+          { content: "Chunk 1", headingPath: "Crash", tokenCount: 10, embedding: [0.1, 0.2], embeddingModel: "mock" },
+        ]);
+        if (attempt === 1) {
+          throw new Error("Transient DB connection reset before updateDocument");
+        }
+        await s.updateDocument(orgId, docId, { status: "indexed", error: null, chunkCount: 1, version: attempt });
+        return { documentId: docId, version: attempt, chunkCount: 1, status: "indexed" };
+      },
+    });
+
+    for (let i = 0; i < 60; i++) {
+      if (store.knowledgeJobs.get(jobId)?.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    expect(attempt).toBe(2);
+    expect(store.knowledgeJobs.get(jobId)?.status).toBe("completed");
+    expect((await store.getDocument(DEMO.orgId, doc.id))?.status).toBe("indexed");
+    expect((await store.getDocument(DEMO.orgId, doc.id))?.error).toBeNull();
   });
 });
 
