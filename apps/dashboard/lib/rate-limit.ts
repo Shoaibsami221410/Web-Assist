@@ -28,7 +28,7 @@ return allowed
 
 function getRedisClient() {
   if (!process.env.REDIS_URL) {
-    if (process.env.NODE_ENV === "production") {
+    if (process.env.NODE_ENV === "production" && process.env.ALLOW_IN_MEMORY_RATE_LIMIT !== "true") {
       throw new Error("REDIS_URL is required for production distributed rate limiting");
     }
     return null;
