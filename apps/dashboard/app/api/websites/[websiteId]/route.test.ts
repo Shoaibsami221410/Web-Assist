@@ -46,4 +46,22 @@ describe("PATCH /api/websites/[websiteId]", () => {
     const after = await store.getWebsite(DEMO.otherOrgId, DEMO.otherWebsiteId);
     expect(after?.settings.assistantName).toBe(before?.settings.assistantName);
   });
+
+  it("rejects invalid UUID params and malformed JSON with 400", async () => {
+    const badIdReq = new NextRequest("http://localhost:3000/api/websites/not-a-uuid", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ settings: { assistantName: "Test" } }),
+    });
+    const badIdRes = await PATCH(badIdReq, { params: Promise.resolve({ websiteId: "not-a-uuid" }) });
+    expect(badIdRes.status).toBe(400);
+
+    const badJsonReq = new NextRequest(`http://localhost:3000/api/websites/${DEMO.websiteId}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: "{bad-json",
+    });
+    const badJsonRes = await PATCH(badJsonReq, { params: Promise.resolve({ websiteId: DEMO.websiteId }) });
+    expect(badJsonRes.status).toBe(400);
+  });
 });

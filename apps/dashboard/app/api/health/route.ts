@@ -17,11 +17,13 @@ export async function GET() {
       embeddingProvider: providers.embeddingProvider,
     });
   } catch (error) {
+    const message = error instanceof Error ? error.message : "Database check failed";
+    console.error("Health check failed", { dataStore: process.env.DATA_STORE ?? "memory", error: message });
     return NextResponse.json(
       {
         ok: false,
         dataStore: process.env.DATA_STORE ?? "memory",
-        error: error instanceof Error ? error.message : "Database check failed",
+        error: process.env.NODE_ENV === "production" ? "Database unavailable" : message,
       },
       { status: 503 },
     );

@@ -3,6 +3,7 @@ import { createStore } from "@webassist/database";
 import { updateWebsiteSchema } from "@webassist/validation";
 import { getDashboardSession } from "../../../../lib/session";
 import { takeRateLimit } from "../../../../lib/rate-limit";
+import { isUuid, parseJsonBody } from "../../../../lib/http";
 
 export async function PATCH(
   request: NextRequest,
@@ -18,7 +19,14 @@ export async function PATCH(
   }
 
   const { websiteId } = await context.params;
-  const parsed = updateWebsiteSchema.safeParse(await request.json());
+  if (!isUuid(websiteId)) {
+    return NextResponse.json({ error: "Invalid website id" }, { status: 400 });
+  }
+  const body = await parseJsonBody(request);
+  if (!body.ok) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  const parsed = updateWebsiteSchema.safeParse(body.data);
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Check your customization fields and try again.", issues: parsed.error.flatten() },
@@ -74,6 +82,9 @@ export async function DELETE(
   }
 
   const { websiteId } = await context.params;
+  if (!isUuid(websiteId)) {
+    return NextResponse.json({ error: "Invalid website id" }, { status: 400 });
+  }
   const store = createStore();
   const deleted = await store.deleteWebsite(session.organizationId, websiteId);
   if (!deleted) {

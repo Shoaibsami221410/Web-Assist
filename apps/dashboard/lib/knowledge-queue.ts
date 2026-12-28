@@ -30,6 +30,7 @@ export async function enqueueKnowledgeDocument(
 ): Promise<string> {
   const document = await store.getDocument(organizationId, documentId);
   if (!document) throw new Error("Document not found");
+  if (document.status === "processing") return "already-processing";
 
   const localKey = `${organizationId}:${documentId}`;
   if (!process.env.REDIS_URL && localJobs.has(localKey)) return "already-queued";

@@ -3,6 +3,7 @@ import { createStore } from "@webassist/database";
 import { enqueueKnowledgeDocument } from "../../../../../lib/knowledge-queue";
 import { getDashboardSession } from "../../../../../lib/session";
 import { takeRateLimit } from "../../../../../lib/rate-limit";
+import { isUuid } from "../../../../../lib/http";
 
 export async function POST(
   _request: NextRequest,
@@ -18,6 +19,9 @@ export async function POST(
   }
 
   const { documentId } = await context.params;
+  if (!isUuid(documentId)) {
+    return NextResponse.json({ error: "Invalid document id" }, { status: 400 });
+  }
   const store = createStore();
   const existing = await store.getDocument(session.organizationId, documentId);
   if (!existing) {

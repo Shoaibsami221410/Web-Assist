@@ -4,6 +4,7 @@ import { configFromEnv, verifySession } from "@webassist/core";
 import { resumeConversationSchema } from "@webassist/validation";
 import { getWidgetOriginAccess, isWidgetOriginAllowed, widgetCorsHeaders } from "../../../../lib/widget-cors";
 import { takeRateLimit } from "../../../../lib/rate-limit";
+import { parseJsonBody } from "../../../../lib/http";
 
 export async function OPTIONS(request: NextRequest) {
   const access = await getWidgetOriginAccess(
@@ -15,7 +16,10 @@ export async function OPTIONS(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const parsed = resumeConversationSchema.safeParse(await request.json());
+  const body = await parseJsonBody(request);
+  if (!body.ok) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+
+  const parsed = resumeConversationSchema.safeParse(body.data);
   if (!parsed.success) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
 
   const store = createStore();

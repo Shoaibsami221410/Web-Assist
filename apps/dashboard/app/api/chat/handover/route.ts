@@ -4,6 +4,7 @@ import { configFromEnv, verifySession } from "@webassist/core";
 import { handoverSchema } from "@webassist/validation";
 import { getWidgetOriginAccess, isWidgetOriginAllowed, widgetCorsHeaders } from "../../../../lib/widget-cors";
 import { takeRateLimit } from "../../../../lib/rate-limit";
+import { parseJsonBody } from "../../../../lib/http";
 
 export async function OPTIONS(request: NextRequest) {
   const access = await getWidgetOriginAccess(
@@ -15,7 +16,10 @@ export async function OPTIONS(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const parsed = handoverSchema.safeParse(await request.json());
+  const body = await parseJsonBody(request);
+  if (!body.ok) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+
+  const parsed = handoverSchema.safeParse(body.data);
   if (!parsed.success) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
 
   const store = createStore();
@@ -27,7 +31,7 @@ export async function POST(request: NextRequest) {
   }
   const corsHeaders = widgetCorsHeaders(origin);
   const session = verifySession(parsed.data.sessionToken, configFromEnv().sessionSecret);
-  if (!session || session.wid !== website.id) {
+  if (!session || session.wid !== website.id || session.oid !== website.organizationId) {
     return NextResponse.json({ error: "Invalid session" }, { status: 401, headers: corsHeaders });
   }
   if (!await takeRateLimit(`handover:${session.vid}:${parsed.data.conversationId}`, 10)) {

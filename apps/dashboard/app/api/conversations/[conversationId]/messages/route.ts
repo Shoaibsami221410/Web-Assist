@@ -3,6 +3,7 @@ import { createStore } from "@webassist/database";
 import { agentReplySchema, fieldErrors } from "@webassist/validation";
 import { getDashboardSession } from "../../../../../lib/session";
 import { takeRateLimit } from "../../../../../lib/rate-limit";
+import { isUuid, parseJsonBody } from "../../../../../lib/http";
 
 type RouteContext = { params: Promise<{ conversationId: string }> };
 
@@ -16,11 +17,18 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
 
-  const parsed = agentReplySchema.safeParse(await request.json());
+  const body = await parseJsonBody(request);
+  if (!body.ok) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  const parsed = agentReplySchema.safeParse(body.data);
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid request", issues: fieldErrors(parsed.error) }, { status: 400 });
   }
   const { conversationId } = await params;
+  if (!isUuid(conversationId)) {
+    return NextResponse.json({ error: "Invalid conversation id" }, { status: 400 });
+  }
   const store = createStore();
   const conversation = await store.getConversation(session.organizationId, conversationId);
   if (!conversation) return NextResponse.json({ error: "Conversation not found" }, { status: 404 });

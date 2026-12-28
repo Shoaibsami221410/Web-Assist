@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createStore } from "@webassist/database";
 import { getDashboardSession } from "../../../../lib/session";
 import { takeRateLimit } from "../../../../lib/rate-limit";
+import { isUuid } from "../../../../lib/http";
 
 export async function DELETE(
   _request: NextRequest,
@@ -17,6 +18,9 @@ export async function DELETE(
   }
 
   const { documentId } = await context.params;
+  if (!isUuid(documentId)) {
+    return NextResponse.json({ error: "Invalid document id" }, { status: 400 });
+  }
   const store = createStore();
   const deleted = await store.deleteDocument(session.organizationId, documentId);
   if (!deleted) {
