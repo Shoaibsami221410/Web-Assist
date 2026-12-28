@@ -111,6 +111,7 @@ export function Caveman404Scene() {
         }
         .cm-pop-spark {
           animation: cmPopSpark 6s ease-out infinite;
+          transform-box: view-box;
           transform-origin: 262px 286px;
         }
         .cm-lift-wrap {
@@ -121,6 +122,7 @@ export function Caveman404Scene() {
         }
         .cm-arm-lift {
           animation: cmArmLift 6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+          transform-box: view-box;
           transform-origin: 298px 206px;
         }
         .cm-air-wrap {
@@ -158,10 +160,12 @@ export function Caveman404Scene() {
         }
         .cm-wire-left {
           animation: cmLeftWireWhip 6s ease-in-out infinite;
+          transform-box: view-box;
           transform-origin: 150px 292px;
         }
         .cm-shadow {
           animation: cmShadowScale 6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+          transform-box: view-box;
           transform-origin: 270px 294px;
         }
 

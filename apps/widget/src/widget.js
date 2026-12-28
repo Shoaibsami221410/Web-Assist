@@ -1024,7 +1024,20 @@
     copyBtn.append(svgEl(ICONS.copy, 13), make("span", "", "Copy"));
     copyBtn.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(bubble.textContent || "");
+        const text = bubble.textContent || "";
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const area = document.createElement("textarea");
+          area.value = text;
+          area.setAttribute("readonly", "");
+          area.style.position = "fixed";
+          area.style.opacity = "0";
+          document.body.appendChild(area);
+          area.select();
+          document.execCommand("copy");
+          document.body.removeChild(area);
+        }
         copyBtn.replaceChildren(svgEl(ICONS.check, 13), make("span", "", "Copied"));
         setTimeout(() => copyBtn.replaceChildren(svgEl(ICONS.copy, 13), make("span", "", "Copy")), 1800);
       } catch { /* ignore */ }

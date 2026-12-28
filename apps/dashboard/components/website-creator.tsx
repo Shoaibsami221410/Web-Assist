@@ -30,7 +30,20 @@ export function WebsiteCreator({
   async function copySnippet(publicKey: string) {
     const snippet = `<script src="${window.location.origin}/widget.js" data-website-key="${publicKey}" defer></script>`;
     try {
-      await navigator.clipboard.writeText(snippet);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(snippet);
+      } else {
+        const area = document.createElement("textarea");
+        area.value = snippet;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(area);
+        if (!ok) throw new Error("Clipboard access is blocked in this browser.");
+      }
       setCopiedKey(publicKey);
       window.setTimeout(() => {
         setCopiedKey((current) => (current === publicKey ? null : current));
