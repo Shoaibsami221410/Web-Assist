@@ -30,26 +30,30 @@ export async function getDashboardSession(): Promise<DemoSession | null> {
   // Unit/route tests call handlers outside a Next.js request context; preserve demo session in test mode.
   if (process.env.NODE_ENV === "test") return getDemoSession();
 
-  // Local development without Supabase uses signed HTTP-only local multi-tenant cookies so every client gets their own dashboard.
-  if (process.env.NODE_ENV !== "production" && !getSupabaseConfig()) {
+  // Prefer a valid signed local session in development (e.g. Demo Store),
+  // and fall through to Supabase auth when no local cookie is present.
+  if (process.env.NODE_ENV !== "production") {
     try {
       const cookieStore = await cookies();
       const token = cookieStore.get(LOCAL_SESSION_COOKIE)?.value;
       const verified = verifyLocalSession(token);
-      if (!verified) return null;
-      const store = createStore();
-      const org = await store.getOrganization(verified.oid);
-      if (!org || org.status !== "active") return null;
-      return {
-        userId: verified.uid,
-        organizationId: verified.oid,
-        role: verified.role,
-        displayName: verified.name,
-        email: verified.email,
-      };
+      if (verified) {
+        const store = createStore();
+        const org = await store.getOrganization(verified.oid);
+        if (org && org.status === "active") {
+          return {
+            userId: verified.uid,
+            organizationId: verified.oid,
+            role: verified.role,
+            displayName: verified.name,
+            email: verified.email,
+          };
+        }
+      }
     } catch {
-      return null;
+      // Ignore local cookie read errors and fall through to Supabase auth if configured.
     }
+    if (!getSupabaseConfig()) return null;
   }
 
   if (!getSupabaseConfig()) return null;
