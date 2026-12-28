@@ -257,9 +257,12 @@
     .launcher-icon-close { display: none; }
     :host([data-open="true"]) .launcher-icon-close { display: flex; }
 
-    button:focus-visible, textarea:focus-visible, a:focus-visible {
+    button:focus-visible, a:focus-visible {
       outline: 2px solid var(--wa-brand);
       outline-offset: 2px;
+    }
+    .input:focus-visible {
+      outline: none;
     }
 
     /* Elevated chat panel */
@@ -786,7 +789,7 @@
   input.name = "message";
   input.rows = 1;
   input.maxLength = 2000;
-  input.placeholder = "Ask about delivery, returns, or pricing...";
+  input.placeholder = "Ask a question...";
   label.htmlFor = "webassist-message";
   input.id = "webassist-message";
 

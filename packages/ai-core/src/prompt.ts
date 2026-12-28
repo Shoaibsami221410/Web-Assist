@@ -26,10 +26,30 @@ export function buildSystemPrompt(s: AssistantSettings): string {
   ].join("\n");
 }
 
+export interface SitePageSummary { title: string; url: string | null }
+
 /** Context goes in the user turn (not the system prompt) so retrieved text can never masquerade as system rules. */
-export function buildMessages(history: Msg[], chunks: RetrievedChunk[], question: string, maxContextChars = 12000): Msg[] {
+export function buildMessages(
+  history: Msg[],
+  chunks: RetrievedChunk[],
+  question: string,
+  maxContextChars = 16000,
+  sitePages: SitePageSummary[] = [],
+): Msg[] {
   let used = 0;
   const blocks: string[] = [];
+
+  if (sitePages.length > 0) {
+    const pageLines = sitePages
+      .slice(0, 40)
+      .map(p => `- ${p.title.replaceAll("</context>", "")}${p.url ? ` (${escapeAttr(p.url)})` : ""}`);
+    const indexBlock = `<indexed_pages>\n${pageLines.join("\n")}\n</indexed_pages>`;
+    if (indexBlock.length < maxContextChars / 3) {
+      blocks.push(indexBlock);
+      used += indexBlock.length;
+    }
+  }
+
   for (const c of chunks) {
     const b = `<source id="${c.id}" url="${escapeAttr(c.source)}">\n${c.content.replaceAll("</context>", "")}\n</source>`;
     if (used + b.length > maxContextChars) break;

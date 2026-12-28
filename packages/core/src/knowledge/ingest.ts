@@ -54,7 +54,8 @@ export async function ingestDocument(
       return { documentId, version: document.version, chunkCount: document.chunkCount, status: "indexed" };
     }
 
-    const pieces = chunkMarkdown(markdown, { maxTokens: 600, overlapTokens: 75, title: title ?? undefined });
+    const rawPieces = chunkMarkdown(markdown, { maxTokens: 600, overlapTokens: 75, title: title ?? undefined });
+    const pieces = document.sourceType === "url" ? mergeSmallChunks(rawPieces, 550) : rawPieces;
     if (!pieces.length) throw new Error("No text could be chunked");
 
     const embeddings = await embedder.embed(pieces.map(piece => piece.content));
@@ -89,4 +90,27 @@ export async function ingestDocument(
     await store.setDocumentStatus(organizationId, documentId, "failed", message);
     throw error;
   }
+}
+
+/**
+ * Webpages often have many short headings (e.g. card titles, category labels). Merging tiny adjacent chunks
+ * from the same crawled page keeps full project/product context together instead of 15 tiny 1-line fragments.
+ */
+function mergeSmallChunks(
+  pieces: { content: string; headingPath: string; tokenCount: number }[],
+  maxTokens: number,
+) {
+  if (pieces.length <= 1) return pieces;
+  const merged: { content: string; headingPath: string; tokenCount: number }[] = [];
+  for (const piece of pieces) {
+    const prev = merged.at(-1);
+    if (prev && prev.tokenCount + piece.tokenCount <= maxTokens) {
+      prev.content = `${prev.content}\n\n${piece.content}`;
+      prev.tokenCount += piece.tokenCount;
+      if (!prev.headingPath && piece.headingPath) prev.headingPath = piece.headingPath;
+    } else {
+      merged.push({ ...piece });
+    }
+  }
+  return merged;
 }

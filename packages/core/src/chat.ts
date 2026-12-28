@@ -69,21 +69,31 @@ export async function runGroundedChat(store: DataStore, input: ChatRunInput): Pr
   const standaloneQuery = await rewriteFollowUp(input.question, history);
   const [embedding] = await embedder.embed([standaloneQuery]);
   if (!embedding) throw new Error("Embedding provider returned no vector");
-  const chunks = await store.matchChunks(
-    input.organizationId,
-    input.website.id,
-    embedding,
-    standaloneQuery,
-    input.retrievalLimit ?? 6,
-  );
+  const targetLimit = input.retrievalLimit ?? 10;
+  const candidateLimit = Math.max(24, targetLimit * 3);
+  const [chunks, indexedDocs] = await Promise.all([
+    store.matchChunks(
+      input.organizationId,
+      input.website.id,
+      embedding,
+      standaloneQuery,
+      candidateLimit,
+    ),
+    store.listDocuments(input.organizationId, input.website.id),
+  ]);
 
   const queryTerms = new Set(tokenize(standaloneQuery));
-  const evidence = chunks.filter(chunk => {
-    if (chunk.similarity >= (input.minSimilarity ?? 0.12)) return true;
+  const minSim = input.minSimilarity ?? 0.12;
+  const relevant = chunks.filter(chunk => {
+    if (chunk.similarity >= minSim) return true;
     if (!chunk.keywordMatch) return false;
     const overlap = new Set(tokenize(chunk.content).filter(term => queryTerms.has(term)));
     return overlap.size >= 2;
-  }).slice(0, 6);
+  });
+  const evidence = selectDiverseChunks(relevant, targetLimit, 2);
+  const sitePages = indexedDocs
+    .filter(doc => doc.status === "indexed" && doc.title)
+    .map(doc => ({ title: doc.title!, url: doc.sourceUri }));
   const fallback = evidence.length === 0;
   const handover = fallback && input.website.settings.handoverEnabled;
   const system = buildSystemPrompt({
@@ -96,7 +106,13 @@ export async function runGroundedChat(store: DataStore, input: ChatRunInput): Pr
   });
   const messages = fallback
     ? [...history, { role: "user" as const, content: `Visitor question: ${input.question}` }]
-    : buildMessages(history, evidence.map(c => ({ id: c.id, content: c.content, source: c.source })), input.question);
+    : buildMessages(
+        history,
+        evidence.map(c => ({ id: c.id, content: c.content, source: c.source })),
+        input.question,
+        16000,
+        sitePages,
+      );
   if (input.monthlyMessageLimit !== undefined && !input.billingPeriodStart) {
     throw new Error("A billing period start is required when enforcing a monthly message limit");
   }
@@ -247,4 +263,31 @@ async function rewriteFollowUp(question: string, history: Msg[]): Promise<string
   if (!prior) return question;
   if (/^(and|what about|how about|also|আরও|তাহলে)/i.test(question.trim())) return `${prior} ${question}`;
   return question;
+}
+
+/**
+ * Ensures one long page (such as a homepage) cannot crowd out subpages (like individual project or product pages).
+ * Pass 1 takes up to `maxPerDoc` chunks per document in relevance order; Pass 2 fills any remaining slots.
+ */
+function selectDiverseChunks(chunks: RetrievedChunk[], limit: number, maxPerDoc = 2): RetrievedChunk[] {
+  const picked: RetrievedChunk[] = [];
+  const overflow: RetrievedChunk[] = [];
+  const counts = new Map<string, number>();
+
+  for (const chunk of chunks) {
+    const seen = counts.get(chunk.documentId) ?? 0;
+    if (seen < maxPerDoc) {
+      picked.push(chunk);
+      counts.set(chunk.documentId, seen + 1);
+      if (picked.length >= limit) return picked;
+    } else {
+      overflow.push(chunk);
+    }
+  }
+
+  for (const chunk of overflow) {
+    if (picked.length >= limit) break;
+    picked.push(chunk);
+  }
+  return picked;
 }
