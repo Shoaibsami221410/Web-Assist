@@ -265,15 +265,17 @@ export class PostgresStore implements DataStore {
     return rows.map(r => ({ id: r.id, question: r.content, createdAt: ts(r.created_at)! }));
   }
   async addMessage(orgId: string, i: Parameters<DataStore["addMessage"]>[1]) {
-    const [r] = await this.sql`
-      INSERT INTO messages (organization_id, conversation_id, role, content, sources, confidence, status, latency_ms)
-      SELECT ${orgId}, c.id, ${i.role}, ${i.content}, ${this.sql.json((i.sources ?? []) as never)}, ${i.confidence ?? null},
-             ${i.status ?? "complete"}, ${i.latencyMs ?? null}
-      FROM conversations c WHERE c.id = ${i.conversationId} AND c.organization_id = ${orgId}
-      RETURNING *`;
-    if (!r) throw new Error("Conversation not found");
-    await this.sql`UPDATE conversations SET last_message_at = now() WHERE id = ${i.conversationId} AND organization_id = ${orgId}`;
-    return mapMsg(r);
+    return this.sql.begin(async tx => {
+      const [r] = await tx`
+        INSERT INTO messages (organization_id, conversation_id, role, content, sources, confidence, status, latency_ms)
+        SELECT ${orgId}, c.id, ${i.role}, ${i.content}, ${tx.json((i.sources ?? []) as never)}, ${i.confidence ?? null},
+               ${i.status ?? "complete"}, ${i.latencyMs ?? null}
+        FROM conversations c WHERE c.id = ${i.conversationId} AND c.organization_id = ${orgId}
+        RETURNING *`;
+      if (!r) throw new Error("Conversation not found");
+      await tx`UPDATE conversations SET last_message_at = now() WHERE id = ${i.conversationId} AND organization_id = ${orgId}`;
+      return mapMsg(r);
+    });
   }
   async listMessages(orgId: string, conversationId: string, limit = 200) {
     const rows = await this.sql`
