@@ -19,6 +19,15 @@
   const removeStored = (name) => {
     try { sessionStorage.removeItem(storagePrefix + name); } catch { /* Private browsing can disable storage. */ }
   };
+  const getCachedAppearance = () => {
+    try {
+      const raw = localStorage.getItem(storagePrefix + "appearance");
+      return raw ? JSON.parse(raw) : null;
+    } catch { return null; }
+  };
+  const setCachedAppearance = (appearance) => {
+    try { localStorage.setItem(storagePrefix + "appearance", JSON.stringify(appearance)); } catch { /* ignore */ }
+  };
 
   const makeId = () => globalThis.crypto?.randomUUID?.() || `v_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const visitorId = getStored("visitor") || makeId();
@@ -38,6 +47,14 @@
       }
     } catch { /* ignore */ }
     return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+
+  function hexToRgba(hex, alpha) {
+    const clean = hex.replace("#", "");
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
   function contrastOnHex(hex) {
@@ -189,7 +206,7 @@
     button, input, textarea { font: inherit; }
     button { cursor: pointer; }
 
-    /* Premium floating launcher pill (always crisp on both light and dark host websites) */
+      /* Premium floating launcher pill (always crisp on both light and dark host websites) */
     .launcher {
       align-items: center;
       background: var(--wa-brand);
@@ -200,11 +217,19 @@
       display: inline-flex;
       gap: 9px;
       height: 46px;
+      opacity: 0;
       padding: 5px 15px 5px 6px;
-      transition: transform 300ms var(--wa-ease), box-shadow 300ms var(--wa-ease), opacity 300ms var(--wa-ease);
+      pointer-events: none;
+      transform: translateY(6px);
+      transition: transform 280ms var(--wa-ease), box-shadow 280ms var(--wa-ease), opacity 220ms var(--wa-ease);
     }
-    .launcher:hover { transform: translateY(-2px); }
-    .launcher:active { transform: scale(0.97); }
+    :host([data-ready="true"]) .launcher {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
+    :host([data-ready="true"]) .launcher:hover { transform: translateY(-2px); }
+    :host([data-ready="true"]) .launcher:active { transform: scale(0.97); }
     .launcher-icon-wrap {
       align-items: center;
       background: rgba(0, 0, 0, 0.12);
@@ -929,31 +954,27 @@
     input.focus();
   }
 
-  async function loadConfig() {
-    const query = new URLSearchParams({ key: websiteKey, visitorId });
-    const response = await fetch(`${apiBase}/api/widget/config?${query}`, { cache: "no-store" });
-    if (!response.ok) throw new Error("Widget configuration failed (" + response.status + ")");
-    config = await response.json();
-
-    const color = /^#[0-9a-f]{6}$/i.test(config.brandColor) ? config.brandColor : "#e8c547";
+  function applyAppearance(appearance) {
+    const color = /^#[0-9a-f]{6}$/i.test(appearance.brandColor) ? appearance.brandColor : "#0e5c4a";
     host.style.setProperty("--wa-brand", color);
     host.style.setProperty("--wa-on-brand", contrastOnHex(color));
-    host.dataset.position = config.position === "bottom-left" ? "bottom-left" : "bottom-right";
+    host.style.setProperty("--wa-ring", hexToRgba(color, 0.3));
+    host.dataset.position = appearance.position === "bottom-left" ? "bottom-left" : "bottom-right";
 
     // Respect merchant theme setting unless the visitor manually switched theme in this tab
-    if (!getStored("theme") && (config.widgetTheme === "light" || config.widgetTheme === "dark")) {
-      host.dataset.theme = config.widgetTheme;
+    if (!getStored("theme") && (appearance.widgetTheme === "light" || appearance.widgetTheme === "dark")) {
+      host.dataset.theme = appearance.widgetTheme;
       renderThemeIcon();
     }
 
-    const iconKey = config.launcherIcon && ICONS[config.launcherIcon] ? config.launcherIcon : "chat";
+    const iconKey = appearance.launcherIcon && ICONS[appearance.launcherIcon] ? appearance.launcherIcon : "chat";
     launcherIconOpen.replaceChildren(svgEl(ICONS[iconKey], 20));
 
-    const assistantName = config.assistantName || "Support Assistant";
-    const customLabel = typeof config.launcherLabel === "string" && config.launcherLabel.trim()
-      ? config.launcherLabel.trim()
+    const assistantName = appearance.assistantName || "Support Assistant";
+    const customLabel = typeof appearance.launcherLabel === "string" && appearance.launcherLabel.trim()
+      ? appearance.launcherLabel.trim()
       : "Ask " + assistantName;
-    const customSubtext = typeof config.launcherSubtext === "string" ? config.launcherSubtext.trim() : "Replies in seconds";
+    const customSubtext = typeof appearance.launcherSubtext === "string" ? appearance.launcherSubtext.trim() : "Replies in seconds";
 
     avatarLetter.textContent = assistantName.trim().charAt(0).toUpperCase() || "S";
     title.textContent = assistantName;
@@ -962,6 +983,26 @@
     launcherSub.hidden = !customSubtext;
     launcher.setAttribute("aria-label", "Open chat with " + assistantName);
     panel.setAttribute("aria-label", "Chat with " + assistantName);
+    host.dataset.ready = "true";
+  }
+
+  async function loadConfig() {
+    const query = new URLSearchParams({ key: websiteKey, visitorId });
+    const response = await fetch(`${apiBase}/api/widget/config?${query}`, { cache: "no-store" });
+    if (!response.ok) throw new Error("Widget configuration failed (" + response.status + ")");
+    config = await response.json();
+
+    const appearance = {
+      brandColor: config.brandColor,
+      position: config.position,
+      widgetTheme: config.widgetTheme,
+      launcherIcon: config.launcherIcon,
+      launcherLabel: config.launcherLabel,
+      launcherSubtext: config.launcherSubtext,
+      assistantName: config.assistantName,
+    };
+    applyAppearance(appearance);
+    setCachedAppearance(appearance);
 
     if (!welcomeAdded) {
       appendTurn("assistant", config.welcomeMessage || "Hi. How can I help you today?");
@@ -1315,6 +1356,9 @@
   panel.addEventListener("keydown", (event) => {
     if (event.key === "Escape") setOpen(false);
   });
+
+  const cachedAppearance = getCachedAppearance();
+  if (cachedAppearance) applyAppearance(cachedAppearance);
 
   if (document.body) document.body.append(host);
   else document.addEventListener("DOMContentLoaded", () => document.body.append(host), { once: true });
