@@ -14,7 +14,26 @@ import {
   Sparkle,
   Storefront,
   Trash,
+  WarningCircle,
 } from "@phosphor-icons/react";
+
+interface CustomizerErrors {
+  assistantName?: string;
+  businessName?: string;
+  brandColor?: string;
+  fallbackMessage?: string;
+  newQuestion?: string;
+}
+
+function FieldError({ id, message }: { id: string; message?: string }) {
+  if (!message) return null;
+  return (
+    <p id={id} role="alert" className="caption-5 flex items-center gap-1.5 text-[#F87171]">
+      <WarningCircle size={13} weight="fill" aria-hidden="true" className="shrink-0" />
+      <span>{message}</span>
+    </p>
+  );
+}
 
 const COLOR_SWATCHES = [
   { hex: "#E8C547", name: "Champagne" },
@@ -77,15 +96,23 @@ export function WidgetCustomizer({
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState("");
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<CustomizerErrors>({});
 
   const activeSite = websites.find((w) => w.id === selectedId) ?? websites[0];
   if (!activeSite) return null;
 
   const settings = siteMap[activeSite.id] ?? normalizeSettings(activeSite.settings);
 
+  function clearFieldError(field: keyof CustomizerErrors) {
+    setFieldErrors((current) => (current[field] ? { ...current, [field]: undefined } : current));
+  }
+
   function updateField<K extends keyof Required<WidgetSettings>>(key: K, value: Required<WidgetSettings>[K]) {
     setSavedNotice("");
     setError("");
+    if (key === "assistantName" || key === "businessName" || key === "brandColor" || key === "fallbackMessage") {
+      clearFieldError(key);
+    }
     setSiteMap((current) => ({
       ...current,
       [activeSite!.id]: {
@@ -97,7 +124,16 @@ export function WidgetCustomizer({
 
   function addSuggestedQuestion() {
     const trimmed = newQuestion.trim();
-    if (!trimmed || settings.suggestedQuestions.length >= 4) return;
+    if (!trimmed) {
+      setFieldErrors((current) => ({ ...current, newQuestion: "Enter a quick question before clicking Add." }));
+      return;
+    }
+    if (settings.suggestedQuestions.length >= 4) return;
+    if (settings.suggestedQuestions.some((q) => q.toLowerCase() === trimmed.toLowerCase())) {
+      setFieldErrors((current) => ({ ...current, newQuestion: "This quick question is already in your list." }));
+      return;
+    }
+    clearFieldError("newQuestion");
     updateField("suggestedQuestions", [...settings.suggestedQuestions, trimmed]);
     setNewQuestion("");
   }
@@ -111,17 +147,29 @@ export function WidgetCustomizer({
 
   async function saveChanges(event: React.FormEvent) {
     event.preventDefault();
+    const nextErrors: CustomizerErrors = {};
     if (!settings.assistantName.trim()) {
-      setError("Enter a name for your assistant.");
-      return;
+      nextErrors.assistantName = "Enter a name for your assistant.";
     }
-    if (!/^#[0-9a-fA-F]{6}$/.test(settings.brandColor)) {
-      setError("Use a valid 6 digit hex color such as #E8C547.");
+    if (!settings.businessName.trim()) {
+      nextErrors.businessName = "Enter your business name.";
+    }
+    if (!/^#[0-9a-fA-F]{6}$/.test(settings.brandColor.trim())) {
+      nextErrors.brandColor = "Use a 6 character hex color such as #E8C547.";
+    }
+    if (!settings.fallbackMessage.trim()) {
+      nextErrors.fallbackMessage = "Enter a fallback message for when an answer is not found.";
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
+      setError("Review the highlighted fields before saving.");
       return;
     }
 
     setSaving(true);
     setError("");
+    setFieldErrors({});
     setSavedNotice("");
     try {
       const response = await fetch(`/api/websites/${encodeURIComponent(activeSite!.id)}`, {
@@ -197,6 +245,7 @@ export function WidgetCustomizer({
                 setSelectedId(event.target.value);
                 setSavedNotice("");
                 setError("");
+                setFieldErrors({});
               }}
               className="field-input body-6 w-auto"
             >
@@ -237,8 +286,11 @@ export function WidgetCustomizer({
                   value={settings.assistantName}
                   onChange={(event) => updateField("assistantName", event.target.value)}
                   placeholder="Support Desk"
+                  aria-invalid={Boolean(fieldErrors.assistantName)}
+                  aria-describedby={fieldErrors.assistantName ? "assistant-name-error" : undefined}
                   className="field-input body-6"
                 />
+                <FieldError id="assistant-name-error" message={fieldErrors.assistantName} />
               </div>
 
               <div className="grid gap-2">
@@ -253,8 +305,11 @@ export function WidgetCustomizer({
                   value={settings.businessName}
                   onChange={(event) => updateField("businessName", event.target.value)}
                   placeholder="Your store name"
+                  aria-invalid={Boolean(fieldErrors.businessName)}
+                  aria-describedby={fieldErrors.businessName ? "business-name-error" : undefined}
                   className="field-input body-6"
                 />
+                <FieldError id="business-name-error" message={fieldErrors.businessName} />
               </div>
 
               <div className="grid gap-2">
@@ -352,10 +407,13 @@ export function WidgetCustomizer({
                   maxLength={7}
                   value={settings.brandColor}
                   onChange={(event) => updateField("brandColor", event.target.value)}
+                  aria-invalid={Boolean(fieldErrors.brandColor)}
+                  aria-describedby={fieldErrors.brandColor ? "brand-hex-error" : undefined}
                   className="field-input caption-4 font-mono w-28"
                   aria-label="Hex color code"
                 />
               </div>
+              <FieldError id="brand-hex-error" message={fieldErrors.brandColor} />
             </div>
 
             {/* Launcher icon selector */}
@@ -522,31 +580,38 @@ export function WidgetCustomizer({
               ) : null}
 
               {settings.suggestedQuestions.length < 4 ? (
-                <div className="flex gap-2">
-                  <input
-                    id="new-suggested-q"
-                    type="text"
-                    maxLength={80}
-                    value={newQuestion}
-                    onChange={(event) => setNewQuestion(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        addSuggestedQuestion();
-                      }
-                    }}
-                    placeholder="Add a quick prompt visitors can click"
-                    className="field-input body-6 flex-1"
-                  />
-                  <button
-                    type="button"
-                    onClick={addSuggestedQuestion}
-                    disabled={!newQuestion.trim()}
-                    className="btn-secondary button-sm shrink-0"
-                  >
-                    <Plus size={14} weight="bold" aria-hidden="true" />
-                    Add
-                  </button>
+                <div className="grid gap-2">
+                  <div className="flex gap-2">
+                    <input
+                      id="new-suggested-q"
+                      type="text"
+                      maxLength={80}
+                      value={newQuestion}
+                      onChange={(event) => {
+                        setNewQuestion(event.target.value);
+                        clearFieldError("newQuestion");
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          addSuggestedQuestion();
+                        }
+                      }}
+                      placeholder="Add a quick prompt visitors can click"
+                      aria-invalid={Boolean(fieldErrors.newQuestion)}
+                      aria-describedby={fieldErrors.newQuestion ? "new-suggested-q-error" : undefined}
+                      className="field-input body-6 flex-1"
+                    />
+                    <button
+                      type="button"
+                      onClick={addSuggestedQuestion}
+                      className="btn-secondary button-sm shrink-0"
+                    >
+                      <Plus size={14} weight="bold" aria-hidden="true" />
+                      Add
+                    </button>
+                  </div>
+                  <FieldError id="new-suggested-q-error" message={fieldErrors.newQuestion} />
                 </div>
               ) : null}
             </div>
@@ -561,8 +626,11 @@ export function WidgetCustomizer({
                 maxLength={300}
                 value={settings.fallbackMessage}
                 onChange={(event) => updateField("fallbackMessage", event.target.value)}
+                aria-invalid={Boolean(fieldErrors.fallbackMessage)}
+                aria-describedby={fieldErrors.fallbackMessage ? "fallback-message-error" : undefined}
                 className="field-input body-6"
               />
+              <FieldError id="fallback-message-error" message={fieldErrors.fallbackMessage} />
             </div>
 
             <label className="flex items-center gap-3 cursor-pointer">

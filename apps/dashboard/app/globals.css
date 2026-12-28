@@ -410,6 +410,10 @@ summary:focus-visible {
   background-color: #272727;
 }
 
+.field-input[aria-invalid="true"] {
+  border-color: #f87171;
+}
+
 /* Skeleton pulse (opacity only, flat surface, B7/B9) */
 @keyframes skeleton-fade {
   0%, 100% {

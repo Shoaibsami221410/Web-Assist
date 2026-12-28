@@ -22,7 +22,7 @@ export function TeachMoment({
   async function teach(event: React.FormEvent) {
     event.preventDefault();
     if (!answer.trim()) {
-      setError("Enter an answer before saving.");
+      setError("Write a clear, short answer before clicking Teach.");
       return;
     }
     setState("saving");
@@ -95,6 +95,8 @@ export function TeachMoment({
               id={inputId}
               required
               minLength={1}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? `${inputId}-error` : undefined}
               value={answer}
               onChange={(event) => {
                 setAnswer(event.target.value);
@@ -113,7 +115,7 @@ export function TeachMoment({
             </button>
           </div>
           {error ? (
-            <p className="caption-4 text-[#F87171]" role="alert">
+            <p id={`${inputId}-error`} className="caption-4 text-[#F87171]" role="alert">
               {error}
             </p>
           ) : null}

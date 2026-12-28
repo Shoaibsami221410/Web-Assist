@@ -8,6 +8,7 @@ import {
   CheckCircle,
   PaperPlaneRight,
   UserSwitch,
+  WarningCircle,
 } from "@phosphor-icons/react";
 
 export interface InboxConversation {
@@ -65,6 +66,7 @@ export function ConversationInbox({ initialConversations }: { initialConversatio
   );
   const [thread, setThread] = useState<Thread | null>(null);
   const [reply, setReply] = useState("");
+  const [replyError, setReplyError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loadingThread, setLoadingThread] = useState(false);
   const [error, setError] = useState("");
@@ -144,8 +146,13 @@ export function ConversationInbox({ initialConversations }: { initialConversatio
 
   async function sendReply(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedId || !reply.trim()) return;
+    if (!selectedId) return;
+    if (!reply.trim()) {
+      setReplyError("Write a reply before sending.");
+      return;
+    }
     setBusy(true);
+    setReplyError("");
     setError("");
     try {
       const response = await fetch(`/api/conversations/${encodeURIComponent(selectedId)}/messages`, {
@@ -230,7 +237,10 @@ export function ConversationInbox({ initialConversations }: { initialConversatio
                 <button
                   key={conversation.id}
                   type="button"
-                  onClick={() => setSelectedId(conversation.id)}
+                  onClick={() => {
+                    setSelectedId(conversation.id);
+                    setReplyError("");
+                  }}
                   aria-current={selected ? "true" : undefined}
                   className={`w-full rounded-2xl border p-4 text-left transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.99] ${
                     selected
@@ -382,24 +392,37 @@ export function ConversationInbox({ initialConversations }: { initialConversatio
               </div>
 
               {thread.conversation.status !== "closed" ? (
-                <form onSubmit={sendReply} className="grid gap-3 border-t border-[#313131] pt-4">
+                <form onSubmit={sendReply} noValidate className="grid gap-3 border-t border-[#313131] pt-4">
                   <label htmlFor="agent-reply" className="caption-4 text-[#A1A1AA]">
                     Reply as your team (does not consume AI message allowance)
                   </label>
-                  <textarea
-                    id="agent-reply"
-                    required
-                    rows={3}
-                    maxLength={4000}
-                    value={reply}
-                    onChange={(event) => setReply(event.target.value)}
-                    placeholder="Write a helpful reply for this visitor"
-                    className="field-input body-6 resize-y"
-                  />
+                  <div className="grid gap-2">
+                    <textarea
+                      id="agent-reply"
+                      required
+                      rows={3}
+                      maxLength={4000}
+                      value={reply}
+                      onChange={(event) => {
+                        setReply(event.target.value);
+                        if (replyError) setReplyError("");
+                      }}
+                      placeholder="Write a helpful reply for this visitor"
+                      aria-invalid={Boolean(replyError)}
+                      aria-describedby={replyError ? "agent-reply-error" : undefined}
+                      className="field-input body-6 resize-y"
+                    />
+                    {replyError ? (
+                      <p id="agent-reply-error" role="alert" className="caption-5 flex items-center gap-1.5 text-[#F87171]">
+                        <WarningCircle size={13} weight="fill" aria-hidden="true" className="shrink-0" />
+                        <span>{replyError}</span>
+                      </p>
+                    ) : null}
+                  </div>
                   <div className="flex justify-end">
                     <button
                       type="submit"
-                      disabled={busy || !reply.trim()}
+                      disabled={busy}
                       className="btn-primary button-sm"
                     >
                       <PaperPlaneRight size={14} weight="bold" aria-hidden="true" />

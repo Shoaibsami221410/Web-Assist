@@ -72,8 +72,12 @@ export function WebsiteCreator({
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     const cleaned = domain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-    if (!cleaned || !domainPattern.test(cleaned)) {
-      setError("Enter a valid domain such as shop.example.com.");
+    if (!cleaned) {
+      setError("Enter your website domain such as shop.example.com.");
+      return;
+    }
+    if (!domainPattern.test(cleaned)) {
+      setError("Enter a full domain name with an extension, for example shop.example.com (no spaces or paths).");
       return;
     }
     setSaving(true);
@@ -124,6 +128,8 @@ export function WebsiteCreator({
               name="domain"
               type="text"
               autoComplete="off"
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? "domain-error" : undefined}
               value={domain}
               onChange={(event) => {
                 setDomain(event.target.value);
@@ -139,7 +145,7 @@ export function WebsiteCreator({
             </button>
           </div>
           {error ? (
-            <p className="caption-4 text-[#F87171]" role="alert">
+            <p id="domain-error" className="caption-4 text-[#F87171]" role="alert">
               {error}
             </p>
           ) : null}

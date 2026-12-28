@@ -36,6 +36,43 @@ const tabs: { id: TabId; label: string; Icon: typeof Globe }[] = [
   { id: "manual", label: "FAQ or URL", Icon: Question },
 ];
 
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+const ALLOWED_EXTENSIONS = [".csv", ".md", ".markdown", ".txt", ".json"];
+
+interface KnowledgeFieldErrors {
+  crawlUrl?: string;
+  profile?: string;
+  file?: string;
+  question?: string;
+  answer?: string;
+  url?: string;
+  title?: string;
+  text?: string;
+}
+
+function validateUploadFile(file: File | null): string | null {
+  if (!file) return "Choose a CSV, Markdown, TXT, or JSON file first.";
+  const lowerName = file.name.toLowerCase();
+  if (!ALLOWED_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) {
+    return "Unsupported file type. Upload a CSV, Markdown, TXT, or JSON file.";
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+    return `File is ${sizeMb} MB. Upload a file smaller than 2 MB.`;
+  }
+  return null;
+}
+
+function FieldError({ id, message }: { id: string; message?: string }) {
+  if (!message) return null;
+  return (
+    <p id={id} role="alert" className="caption-5 flex items-center gap-1.5 text-[#F87171]">
+      <WarningCircle size={13} weight="fill" aria-hidden="true" className="shrink-0" />
+      <span>{message}</span>
+    </p>
+  );
+}
+
 export function KnowledgeManager({
   websiteId,
   websiteDomain,
@@ -74,6 +111,7 @@ export function KnowledgeManager({
 
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<KnowledgeFieldErrors>({});
   const [saving, setSaving] = useState(false);
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
 
@@ -116,18 +154,29 @@ export function KnowledgeManager({
   function clearFeedback() {
     setError("");
     setMessage("");
+    setFieldErrors({});
+  }
+
+  function clearFieldError(field: keyof KnowledgeFieldErrors) {
+    setFieldErrors((current) => (current[field] ? { ...current, [field]: undefined } : current));
   }
 
   async function handleAutoCrawl(event: React.FormEvent) {
     event.preventDefault();
     clearFeedback();
     let normalized = crawlUrl.trim();
-    if (normalized && !/^https?:\/\//i.test(normalized)) normalized = `https://${normalized}`;
+    if (!normalized) {
+      setFieldErrors({ crawlUrl: "Enter your website address first." });
+      return;
+    }
+    if (!/^https?:\/\//i.test(normalized)) normalized = `https://${normalized}`;
     try {
       const parsed = new URL(normalized);
-      if (!["http:", "https:"].includes(parsed.protocol)) throw new Error();
+      if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname.includes(".")) {
+        throw new Error();
+      }
     } catch {
-      setError("Enter a valid website address such as https://yourstore.com.");
+      setFieldErrors({ crawlUrl: "Enter a valid website address such as https://yourstore.com." });
       return;
     }
 
@@ -168,7 +217,7 @@ export function KnowledgeManager({
     if (contactInfo.trim()) sections.push(`## Customer support contact\n\n${contactInfo.trim()}`);
 
     if (!sections.length) {
-      setError("Fill in at least one section so your assistant has business facts to learn.");
+      setFieldErrors({ profile: "Fill in at least one section so your assistant has business facts to learn." });
       return;
     }
 
@@ -204,8 +253,9 @@ export function KnowledgeManager({
   async function handleFileUpload(event: React.FormEvent) {
     event.preventDefault();
     clearFeedback();
-    if (!selectedFile) {
-      setError("Choose a CSV, Markdown, TXT, or JSON file first.");
+    const fileError = validateUploadFile(selectedFile);
+    if (fileError || !selectedFile) {
+      setFieldErrors({ file: fileError ?? "Choose a CSV, Markdown, TXT, or JSON file first." });
       return;
     }
 
@@ -234,21 +284,40 @@ export function KnowledgeManager({
   async function handleManualAdd(event: React.FormEvent) {
     event.preventDefault();
     clearFeedback();
+    const nextErrors: KnowledgeFieldErrors = {};
     if (manualMode === "url") {
-      try {
-        const parsed = new URL(url.trim());
-        if (!["http:", "https:"].includes(parsed.protocol)) throw new Error();
-      } catch {
-        setError("Enter a valid website URL starting with https://.");
-        return;
+      if (!url.trim()) {
+        nextErrors.url = "Enter a page URL to index.";
+      } else {
+        try {
+          const parsed = new URL(url.trim());
+          if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname.includes(".")) {
+            throw new Error();
+          }
+        } catch {
+          nextErrors.url = "Enter a full URL starting with https://.";
+        }
       }
     } else if (manualMode === "faq") {
-      if (question.trim().length < 3 || !answer.trim()) {
-        setError("Enter both a question and a clear answer.");
-        return;
+      if (!question.trim()) {
+        nextErrors.question = "Enter a customer question.";
+      } else if (question.trim().length < 3) {
+        nextErrors.question = "Write at least 3 characters for the question.";
       }
-    } else if (!title.trim() || !text.trim()) {
-      setError("Enter a title and policy content.");
+      if (!answer.trim()) {
+        nextErrors.answer = "Enter the answer your assistant should give.";
+      }
+    } else {
+      if (!title.trim()) {
+        nextErrors.title = "Enter a short title for this content.";
+      }
+      if (!text.trim()) {
+        nextErrors.text = "Paste the guide, pricing, or policy text.";
+      }
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
       return;
     }
 
@@ -399,10 +468,16 @@ export function KnowledgeManager({
                   type="url"
                   required
                   value={crawlUrl}
-                  onChange={(event) => setCrawlUrl(event.target.value)}
+                  onChange={(event) => {
+                    setCrawlUrl(event.target.value);
+                    clearFieldError("crawlUrl");
+                  }}
                   placeholder="https://yourstore.com"
+                  aria-invalid={Boolean(fieldErrors.crawlUrl)}
+                  aria-describedby={fieldErrors.crawlUrl ? "crawl-url-error" : undefined}
                   className="field-input body-6"
                 />
+                <FieldError id="crawl-url-error" message={fieldErrors.crawlUrl} />
               </div>
 
               <div className="grid gap-2">
@@ -445,7 +520,10 @@ export function KnowledgeManager({
                   id="bp-about"
                   rows={2}
                   value={aboutBiz}
-                  onChange={(event) => setAboutBiz(event.target.value)}
+                  onChange={(event) => {
+                    setAboutBiz(event.target.value);
+                    clearFieldError("profile");
+                  }}
                   placeholder="Example: Men and women cotton panjabi, sarees, and festive wear in sizes S to XL."
                   className="field-input body-6 resize-y"
                 />
@@ -459,7 +537,10 @@ export function KnowledgeManager({
                   id="bp-delivery"
                   rows={2}
                   value={deliveryInfo}
-                  onChange={(event) => setDeliveryInfo(event.target.value)}
+                  onChange={(event) => {
+                    setDeliveryInfo(event.target.value);
+                    clearFieldError("profile");
+                  }}
                   placeholder="Example: Inside Dhaka 60 taka (1 to 2 days). Outside Dhaka 120 taka (3 to 5 days)."
                   className="field-input body-6 resize-y"
                 />
@@ -473,7 +554,10 @@ export function KnowledgeManager({
                   id="bp-payment"
                   type="text"
                   value={paymentInfo}
-                  onChange={(event) => setPaymentInfo(event.target.value)}
+                  onChange={(event) => {
+                    setPaymentInfo(event.target.value);
+                    clearFieldError("profile");
+                  }}
                   placeholder="Cash on delivery, bKash, Nagad, Visa and Mastercard"
                   className="field-input body-6"
                 />
@@ -487,7 +571,10 @@ export function KnowledgeManager({
                   id="bp-returns"
                   type="text"
                   value={returnInfo}
-                  onChange={(event) => setReturnInfo(event.target.value)}
+                  onChange={(event) => {
+                    setReturnInfo(event.target.value);
+                    clearFieldError("profile");
+                  }}
                   placeholder="Unused items with tags can be exchanged within 7 days"
                   className="field-input body-6"
                 />
@@ -502,7 +589,10 @@ export function KnowledgeManager({
                     id="bp-hours"
                     type="text"
                     value={hoursAddress}
-                    onChange={(event) => setHoursAddress(event.target.value)}
+                    onChange={(event) => {
+                      setHoursAddress(event.target.value);
+                      clearFieldError("profile");
+                    }}
                     placeholder="Daily 10am to 8pm, Banani Dhaka"
                     className="field-input body-6"
                   />
@@ -515,12 +605,17 @@ export function KnowledgeManager({
                     id="bp-contact"
                     type="text"
                     value={contactInfo}
-                    onChange={(event) => setContactInfo(event.target.value)}
+                    onChange={(event) => {
+                      setContactInfo(event.target.value);
+                      clearFieldError("profile");
+                    }}
                     placeholder="+880 1700 000000"
                     className="field-input body-6"
                   />
                 </div>
               </div>
+
+              <FieldError id="profile-error" message={fieldErrors.profile} />
 
               <button type="submit" disabled={saving} className="btn-primary button-sm w-full mt-1">
                 <Storefront size={16} weight="bold" aria-hidden="true" />
@@ -537,33 +632,54 @@ export function KnowledgeManager({
                 automatically format into searchable product cards.
               </p>
 
-              <label
-                htmlFor="knowledge-file"
-                className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[#52525b] bg-[#1F1F1F] p-6 text-center cursor-pointer transition-colors duration-300 hover:border-[#E8C547]"
-              >
-                <UploadSimple size={24} weight="regular" aria-hidden="true" className="text-[#E8C547]" />
-                <span className="title-4 text-[#FFFFFF]">
-                  {selectedFile ? selectedFile.name : "Choose a CSV, MD, TXT, or JSON file"}
-                </span>
-                <span className="caption-5 text-[#A1A1AA]">
-                  {selectedFile
-                    ? `${Math.max(1, Math.round(selectedFile.size / 1024))} KB ready to upload`
-                    : "Export products from Shopify, WooCommerce, or Google Sheets as CSV"}
-                </span>
-                <input
-                  ref={fileInputRef}
-                  id="knowledge-file"
-                  type="file"
-                  accept=".csv,.md,.markdown,.txt,.json,text/csv,text/plain,text/markdown,application/json"
-                  onChange={(event) => {
-                    setSelectedFile(event.target.files?.[0] ?? null);
-                    clearFeedback();
-                  }}
-                  className="sr-only"
-                />
-              </label>
+              <div className="grid gap-2">
+                <label
+                  htmlFor="knowledge-file"
+                  className={`flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed bg-[#1F1F1F] p-6 text-center cursor-pointer transition-colors duration-300 ${
+                    fieldErrors.file
+                      ? "border-[#F87171]"
+                      : "border-[#52525b] hover:border-[#E8C547]"
+                  }`}
+                >
+                  <UploadSimple size={24} weight="regular" aria-hidden="true" className="text-[#E8C547]" />
+                  <span className="title-4 text-[#FFFFFF]">
+                    {selectedFile ? selectedFile.name : "Choose a CSV, MD, TXT, or JSON file"}
+                  </span>
+                  <span className="caption-5 text-[#A1A1AA]">
+                    {selectedFile
+                      ? `${Math.max(1, Math.round(selectedFile.size / 1024))} KB ready to upload`
+                      : "Export products from Shopify, WooCommerce, or Google Sheets as CSV"}
+                  </span>
+                  <input
+                    ref={fileInputRef}
+                    id="knowledge-file"
+                    type="file"
+                    accept=".csv,.md,.markdown,.txt,.json,text/csv,text/plain,text/markdown,application/json"
+                    aria-invalid={Boolean(fieldErrors.file)}
+                    aria-describedby={fieldErrors.file ? "knowledge-file-error" : undefined}
+                    onChange={(event) => {
+                      const nextFile = event.target.files?.[0] ?? null;
+                      clearFeedback();
+                      if (!nextFile) {
+                        setSelectedFile(null);
+                        return;
+                      }
+                      const fileError = validateUploadFile(nextFile);
+                      if (fileError) {
+                        setSelectedFile(null);
+                        if (fileInputRef.current) fileInputRef.current.value = "";
+                        setFieldErrors({ file: fileError });
+                        return;
+                      }
+                      setSelectedFile(nextFile);
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+                <FieldError id="knowledge-file-error" message={fieldErrors.file} />
+              </div>
 
-              <button type="submit" disabled={saving || !selectedFile} className="btn-primary button-sm w-full">
+              <button type="submit" disabled={saving} className="btn-primary button-sm w-full">
                 <UploadSimple size={16} weight="bold" aria-hidden="true" />
                 {saving ? "Uploading file" : "Upload and train"}
               </button>
@@ -609,10 +725,16 @@ export function KnowledgeManager({
                       id="faq-question"
                       required
                       value={question}
-                      onChange={(event) => setQuestion(event.target.value)}
+                      onChange={(event) => {
+                        setQuestion(event.target.value);
+                        clearFieldError("question");
+                      }}
                       placeholder="Do you deliver outside Dhaka?"
+                      aria-invalid={Boolean(fieldErrors.question)}
+                      aria-describedby={fieldErrors.question ? "faq-question-error" : undefined}
                       className="field-input body-6"
                     />
+                    <FieldError id="faq-question-error" message={fieldErrors.question} />
                   </div>
                   <div className="grid gap-2">
                     <label htmlFor="faq-answer" className="caption-4 text-[#A1A1AA]">
@@ -623,10 +745,16 @@ export function KnowledgeManager({
                       required
                       rows={4}
                       value={answer}
-                      onChange={(event) => setAnswer(event.target.value)}
+                      onChange={(event) => {
+                        setAnswer(event.target.value);
+                        clearFieldError("answer");
+                      }}
                       placeholder="Write the exact answer visitors should receive."
+                      aria-invalid={Boolean(fieldErrors.answer)}
+                      aria-describedby={fieldErrors.answer ? "faq-answer-error" : undefined}
                       className="field-input body-6 resize-y"
                     />
+                    <FieldError id="faq-answer-error" message={fieldErrors.answer} />
                   </div>
                 </div>
               ) : null}
@@ -641,10 +769,16 @@ export function KnowledgeManager({
                     type="url"
                     required
                     value={url}
-                    onChange={(event) => setUrl(event.target.value)}
+                    onChange={(event) => {
+                      setUrl(event.target.value);
+                      clearFieldError("url");
+                    }}
                     placeholder="https://shop.example.com/delivery"
+                    aria-invalid={Boolean(fieldErrors.url)}
+                    aria-describedby={fieldErrors.url ? "source-url-error" : undefined}
                     className="field-input body-6"
                   />
+                  <FieldError id="source-url-error" message={fieldErrors.url} />
                 </div>
               ) : null}
 
@@ -658,10 +792,16 @@ export function KnowledgeManager({
                       id="text-title"
                       required
                       value={title}
-                      onChange={(event) => setTitle(event.target.value)}
+                      onChange={(event) => {
+                        setTitle(event.target.value);
+                        clearFieldError("title");
+                      }}
                       placeholder="Pricing and packages"
+                      aria-invalid={Boolean(fieldErrors.title)}
+                      aria-describedby={fieldErrors.title ? "text-title-error" : undefined}
                       className="field-input body-6"
                     />
+                    <FieldError id="text-title-error" message={fieldErrors.title} />
                   </div>
                   <div className="grid gap-2">
                     <label htmlFor="source-text" className="caption-4 text-[#A1A1AA]">
@@ -672,10 +812,16 @@ export function KnowledgeManager({
                       required
                       rows={5}
                       value={text}
-                      onChange={(event) => setText(event.target.value)}
+                      onChange={(event) => {
+                        setText(event.target.value);
+                        clearFieldError("text");
+                      }}
                       placeholder="Paste any guide, pricing sheet, or policy text."
+                      aria-invalid={Boolean(fieldErrors.text)}
+                      aria-describedby={fieldErrors.text ? "source-text-error" : undefined}
                       className="field-input body-6 resize-y"
                     />
+                    <FieldError id="source-text-error" message={fieldErrors.text} />
                   </div>
                 </div>
               ) : null}

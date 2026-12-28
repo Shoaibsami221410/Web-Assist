@@ -1,10 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import { Eye, EyeSlash, SignIn, Storefront, UserPlus } from "@phosphor-icons/react";
+import { Eye, EyeSlash, SignIn, Storefront, UserPlus, WarningCircle } from "@phosphor-icons/react";
 import { signIn, signInDemo, signInWithGoogle, signUp } from "../app/login/actions";
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+interface AuthErrors {
+  fullName?: string;
+  organizationName?: string;
+  email?: string;
+  password?: string;
+  googleEmail?: string;
+}
 
 function GoogleMark() {
   return (
@@ -29,6 +37,16 @@ function GoogleMark() {
   );
 }
 
+function FieldError({ id, message }: { id: string; message?: string }) {
+  if (!message) return null;
+  return (
+    <p id={id} role="alert" className="caption-5 flex items-center gap-1.5 text-[#F87171]">
+      <WarningCircle size={13} weight="fill" aria-hidden="true" className="shrink-0" />
+      <span>{message}</span>
+    </p>
+  );
+}
+
 export function LoginForm({
   initialMode = "signin",
   serverError,
@@ -48,7 +66,7 @@ export function LoginForm({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [clientError, setClientError] = useState("");
+  const [errors, setErrors] = useState<AuthErrors>({});
 
   // Local dev Google account selector (when Supabase OAuth is not yet configured locally)
   const [googlePickerOpen, setGooglePickerOpen] = useState(false);
@@ -62,9 +80,9 @@ export function LoginForm({
       : serverError === "exists"
         ? "An account with this email already exists. Switch to Sign in."
         : serverError === "invalid_signup"
-          ? "Complete every field and use a password of at least 8 characters."
+          ? "Complete every required field and use a password of at least 8 characters."
           : serverError === "signup_failed"
-            ? "Account creation failed. Verify your email address and try again."
+            ? "Account creation failed. Check that your email is valid and not already registered."
             : serverError === "oauth_failed"
               ? "Google sign in could not complete. Try again."
               : serverError === "invalid_google"
@@ -80,51 +98,61 @@ export function LoginForm({
       ? "Account created. Check your inbox to confirm your email address, then sign in."
       : "";
 
+  function clearField(key: keyof AuthErrors) {
+    setErrors((current) => (current[key] ? { ...current, [key]: undefined } : current));
+  }
+
   function validateSignIn(event: React.FormEvent<HTMLFormElement>) {
-    if (!emailPattern.test(email.trim())) {
-      event.preventDefault();
-      setClientError("Enter a valid email address.");
-      return;
+    const next: AuthErrors = {};
+    if (!email.trim()) {
+      next.email = "Enter your email address.";
+    } else if (!emailPattern.test(email.trim())) {
+      next.email = "Enter a valid email address such as name@company.com.";
     }
     if (!password) {
+      next.password = "Enter your password to sign in.";
+    }
+    if (Object.keys(next).length > 0) {
       event.preventDefault();
-      setClientError("Enter your password.");
+      setErrors(next);
       return;
     }
-    setClientError("");
+    setErrors({});
   }
 
   function validateSignUp(event: React.FormEvent<HTMLFormElement>) {
-    if (!fullName.trim()) {
+    const next: AuthErrors = {};
+    if (fullName.trim().length < 2) {
+      next.fullName = "Enter your full name (at least 2 characters).";
+    }
+    if (organizationName.trim().length < 2) {
+      next.organizationName = "Enter your business or website name.";
+    }
+    if (!email.trim()) {
+      next.email = "Enter your work email address.";
+    } else if (!emailPattern.test(email.trim())) {
+      next.email = "Enter a valid email address such as name@company.com.";
+    }
+    if (!password) {
+      next.password = "Create a password of at least 8 characters.";
+    } else if (password.length < 8) {
+      next.password = `Password needs ${8 - password.length} more ${8 - password.length === 1 ? "character" : "characters"} (minimum 8).`;
+    }
+    if (Object.keys(next).length > 0) {
       event.preventDefault();
-      setClientError("Enter your full name.");
+      setErrors(next);
       return;
     }
-    if (!organizationName.trim()) {
-      event.preventDefault();
-      setClientError("Enter your business or website name.");
-      return;
-    }
-    if (!emailPattern.test(email.trim())) {
-      event.preventDefault();
-      setClientError("Enter a valid email address.");
-      return;
-    }
-    if (password.length < 8) {
-      event.preventDefault();
-      setClientError("Password must be at least 8 characters long.");
-      return;
-    }
-    setClientError("");
+    setErrors({});
   }
 
   function validateLocalGoogle(event: React.FormEvent<HTMLFormElement>) {
     if (!emailPattern.test(googleEmail.trim())) {
       event.preventDefault();
-      setClientError("Enter a valid Google email address.");
+      setErrors({ googleEmail: "Enter a valid Google email address such as founder@store.com." });
       return;
     }
-    setClientError("");
+    setErrors({});
   }
 
   return (
@@ -141,7 +169,7 @@ export function LoginForm({
           aria-selected={mode === "signin"}
           onClick={() => {
             setMode("signin");
-            setClientError("");
+            setErrors({});
           }}
           className={`button-sm rounded-lg py-2 transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] ${
             mode === "signin"
@@ -157,7 +185,7 @@ export function LoginForm({
           aria-selected={mode === "signup"}
           onClick={() => {
             setMode("signup");
-            setClientError("");
+            setErrors({});
           }}
           className={`button-sm rounded-lg py-2 transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] ${
             mode === "signup"
@@ -175,6 +203,13 @@ export function LoginForm({
         </p>
       ) : null}
 
+      {serverMessage ? (
+        <p role="alert" className="body-6 flex items-start gap-2 rounded-xl border border-[#F87171]/40 bg-[#1F1F1F] p-3 text-[#F87171]">
+          <WarningCircle size={16} weight="fill" aria-hidden="true" className="mt-0.5 shrink-0" />
+          <span>{serverMessage}</span>
+        </p>
+      ) : null}
+
       {/* Google OAuth button */}
       {supabaseConfigured ? (
         <form action={signInWithGoogle}>
@@ -189,7 +224,7 @@ export function LoginForm({
             type="button"
             onClick={() => {
               setGooglePickerOpen((current) => !current);
-              setClientError("");
+              setErrors({});
             }}
             aria-expanded={googlePickerOpen}
             className="btn-secondary button-sm w-full"
@@ -210,7 +245,7 @@ export function LoginForm({
                 Supabase Google OAuth keys are not set yet. Enter any Google email below to create or open an
                 isolated workspace locally.
               </p>
-              <div className="grid gap-2">
+              <div className="grid gap-1.5">
                 <label htmlFor="google-email" className="caption-4 text-[#A1A1AA]">
                   Google email
                 </label>
@@ -219,14 +254,20 @@ export function LoginForm({
                   name="email"
                   type="email"
                   required
+                  aria-invalid={Boolean(errors.googleEmail)}
+                  aria-describedby={errors.googleEmail ? "google-email-error" : undefined}
                   value={googleEmail}
-                  onChange={(event) => setGoogleEmail(event.target.value)}
+                  onChange={(event) => {
+                    setGoogleEmail(event.target.value);
+                    clearField("googleEmail");
+                  }}
                   placeholder="founder@mystore.com"
                   className="field-input body-6"
                 />
+                <FieldError id="google-email-error" message={errors.googleEmail} />
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
-                <div className="grid gap-2">
+                <div className="grid gap-1.5">
                   <label htmlFor="google-name" className="caption-4 text-[#A1A1AA]">
                     Your name
                   </label>
@@ -240,7 +281,7 @@ export function LoginForm({
                     className="field-input body-6"
                   />
                 </div>
-                <div className="grid gap-2">
+                <div className="grid gap-1.5">
                   <label htmlFor="google-org" className="caption-4 text-[#A1A1AA]">
                     Business name
                   </label>
@@ -273,7 +314,7 @@ export function LoginForm({
       {/* Email form */}
       {mode === "signin" ? (
         <form action={signIn} onSubmit={validateSignIn} noValidate className="grid gap-4">
-          <div className="grid gap-2">
+          <div className="grid gap-1.5">
             <label htmlFor="email" className="caption-4 text-[#A1A1AA]">
               Email address
             </label>
@@ -284,17 +325,20 @@ export function LoginForm({
               autoComplete="email"
               required
               maxLength={254}
+              aria-invalid={Boolean(errors.email)}
+              aria-describedby={errors.email ? "signin-email-error" : undefined}
               value={email}
               onChange={(event) => {
                 setEmail(event.target.value);
-                if (clientError) setClientError("");
+                clearField("email");
               }}
               placeholder="you@store.example"
               className="field-input body-6"
             />
+            <FieldError id="signin-email-error" message={errors.email} />
           </div>
 
-          <div className="grid gap-2">
+          <div className="grid gap-1.5">
             <label htmlFor="password" className="caption-4 text-[#A1A1AA]">
               Password
             </label>
@@ -306,10 +350,12 @@ export function LoginForm({
                 autoComplete="current-password"
                 required
                 maxLength={1024}
+                aria-invalid={Boolean(errors.password)}
+                aria-describedby={errors.password ? "signin-password-error" : undefined}
                 value={password}
                 onChange={(event) => {
                   setPassword(event.target.value);
-                  if (clientError) setClientError("");
+                  clearField("password");
                 }}
                 placeholder="Enter your password"
                 className="field-input body-6 pr-10"
@@ -323,13 +369,8 @@ export function LoginForm({
                 {showPassword ? <EyeSlash size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
               </button>
             </div>
+            <FieldError id="signin-password-error" message={errors.password} />
           </div>
-
-          {clientError || serverMessage ? (
-            <p role="alert" className="caption-4 text-[#F87171]">
-              {clientError || serverMessage}
-            </p>
-          ) : null}
 
           <button type="submit" className="btn-primary button-md w-full mt-1">
             <SignIn size={16} weight="bold" aria-hidden="true" />
@@ -339,7 +380,7 @@ export function LoginForm({
       ) : (
         <form action={signUp} onSubmit={validateSignUp} noValidate className="grid gap-4">
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="grid gap-2">
+            <div className="grid gap-1.5">
               <label htmlFor="full-name" className="caption-4 text-[#A1A1AA]">
                 Your name
               </label>
@@ -350,17 +391,20 @@ export function LoginForm({
                 autoComplete="name"
                 required
                 maxLength={80}
+                aria-invalid={Boolean(errors.fullName)}
+                aria-describedby={errors.fullName ? "signup-name-error" : undefined}
                 value={fullName}
                 onChange={(event) => {
                   setFullName(event.target.value);
-                  if (clientError) setClientError("");
+                  clearField("fullName");
                 }}
                 placeholder="Nadia Rahman"
                 className="field-input body-6"
               />
+              <FieldError id="signup-name-error" message={errors.fullName} />
             </div>
 
-            <div className="grid gap-2">
+            <div className="grid gap-1.5">
               <label htmlFor="org-name" className="caption-4 text-[#A1A1AA]">
                 Business name
               </label>
@@ -371,18 +415,21 @@ export function LoginForm({
                 autoComplete="organization"
                 required
                 maxLength={80}
+                aria-invalid={Boolean(errors.organizationName)}
+                aria-describedby={errors.organizationName ? "signup-org-error" : undefined}
                 value={organizationName}
                 onChange={(event) => {
                   setOrganizationName(event.target.value);
-                  if (clientError) setClientError("");
+                  clearField("organizationName");
                 }}
                 placeholder="Nadia Crafts"
                 className="field-input body-6"
               />
+              <FieldError id="signup-org-error" message={errors.organizationName} />
             </div>
           </div>
 
-          <div className="grid gap-2">
+          <div className="grid gap-1.5">
             <label htmlFor="signup-email" className="caption-4 text-[#A1A1AA]">
               Work email
             </label>
@@ -393,20 +440,28 @@ export function LoginForm({
               autoComplete="email"
               required
               maxLength={254}
+              aria-invalid={Boolean(errors.email)}
+              aria-describedby={errors.email ? "signup-email-error" : undefined}
               value={email}
               onChange={(event) => {
                 setEmail(event.target.value);
-                if (clientError) setClientError("");
+                clearField("email");
               }}
               placeholder="nadia@nadiacrafts.com"
               className="field-input body-6"
             />
+            <FieldError id="signup-email-error" message={errors.email} />
           </div>
 
-          <div className="grid gap-2">
-            <label htmlFor="signup-password" className="caption-4 text-[#A1A1AA]">
-              Password (minimum 8 characters)
-            </label>
+          <div className="grid gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="signup-password" className="caption-4 text-[#A1A1AA]">
+                Password
+              </label>
+              <span className={`caption-5 font-mono ${password.length >= 8 ? "text-[#34D399]" : "text-[#71717a]"}`}>
+                {password.length}/8 minimum
+              </span>
+            </div>
             <div className="relative">
               <input
                 id="signup-password"
@@ -416,10 +471,12 @@ export function LoginForm({
                 required
                 minLength={8}
                 maxLength={1024}
+                aria-invalid={Boolean(errors.password)}
+                aria-describedby={errors.password ? "signup-password-error" : undefined}
                 value={password}
                 onChange={(event) => {
                   setPassword(event.target.value);
-                  if (clientError) setClientError("");
+                  clearField("password");
                 }}
                 placeholder="Create a strong password"
                 className="field-input body-6 pr-10"
@@ -433,13 +490,8 @@ export function LoginForm({
                 {showPassword ? <EyeSlash size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
               </button>
             </div>
+            <FieldError id="signup-password-error" message={errors.password} />
           </div>
-
-          {clientError || serverMessage ? (
-            <p role="alert" className="caption-4 text-[#F87171]">
-              {clientError || serverMessage}
-            </p>
-          ) : null}
 
           <button type="submit" className="btn-primary button-md w-full mt-1">
             <UserPlus size={16} weight="bold" aria-hidden="true" />
