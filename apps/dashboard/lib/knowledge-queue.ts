@@ -1,7 +1,14 @@
 import { Queue } from "bullmq";
 import IORedis from "ioredis";
-import { ingestDocument, KNOWLEDGE_QUEUE_NAME } from "@webassist/core";
-import type { DataStore } from "@webassist/database";
+import {
+  computeRetryDelayMs,
+  ingestDocument,
+  isRetryableIngestionError,
+  KNOWLEDGE_QUEUE_NAME,
+} from "@webassist/core";
+import { ActiveKnowledgeJobError, type DataStore } from "@webassist/database";
+
+export { isRetryableIngestionError };
 
 type QueueGlobals = typeof globalThis & {
   __webassistKnowledgeQueue?: Queue;
@@ -11,23 +18,6 @@ type QueueGlobals = typeof globalThis & {
 
 const globals = globalThis as QueueGlobals;
 const localJobs = globals.__webassistLocalKnowledgeJobs ??= new Set<string>();
-
-const NON_RETRYABLE_PATTERNS = [
-  /document not found/i,
-  /url source is missing/i,
-  /pdf and docx parsing/i,
-  /no readable content/i,
-  /no text could be chunked/i,
-  /did not return readable html/i,
-  /embedding dimension mismatch/i,
-  /http (400|401|403|404|410|422)\b/i,
-  /blocked|private|loopback|invalid url/i,
-];
-
-export function isRetryableIngestionError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return !NON_RETRYABLE_PATTERNS.some((pattern) => pattern.test(message));
-}
 
 export interface EnqueueOptions {
   maxAttempts?: number;
@@ -39,7 +29,13 @@ async function getQueue(): Promise<Queue> {
   if (!globals.__webassistKnowledgeQueue) {
     const url = process.env.REDIS_URL;
     if (!url) throw new Error("REDIS_URL is required for the BullMQ queue");
-    const connection = new IORedis(url, { maxRetriesPerRequest: null });
+    const connection = new IORedis(url, {
+      maxRetriesPerRequest: null,
+      connectTimeout: 5000,
+    });
+    connection.on("error", (err) => {
+      console.error("Knowledge queue Redis connection error", { error: err.message });
+    });
     globals.__webassistKnowledgeRedis = connection;
     globals.__webassistKnowledgeQueue = new Queue(KNOWLEDGE_QUEUE_NAME, { connection });
   }
@@ -54,7 +50,6 @@ export async function enqueueKnowledgeDocument(
 ): Promise<string> {
   const document = await store.getDocument(organizationId, documentId);
   if (!document) throw new Error("Document not found");
-  if (document.status === "processing") return "already-processing";
 
   const localKey = `${organizationId}:${documentId}`;
   if (!process.env.REDIS_URL && localJobs.has(localKey)) return "already-queued";
@@ -66,20 +61,25 @@ export async function enqueueKnowledgeDocument(
 
   let job: Awaited<ReturnType<DataStore["createKnowledgeJob"]>> | undefined;
   try {
+    // Atomic DB-level active-job claim (locked on documents row + backed by partial unique index).
     job = await store.createKnowledgeJob(organizationId, document.websiteId, document.id);
     if (process.env.REDIS_URL) {
       const queue = await getQueue();
-      await queue.add("index-document", {
-        organizationId,
-        documentId,
-        knowledgeJobId: job.id,
-      }, {
-        jobId: job.id,
-        attempts: maxAttempts,
-        backoff: { type: "exponential", delay: Math.max(500, baseDelayMs) },
-        removeOnComplete: 1000,
-        removeOnFail: 1000,
-      });
+      await queue.add(
+        "index-document",
+        {
+          organizationId,
+          documentId,
+          knowledgeJobId: job.id,
+        },
+        {
+          jobId: job.id,
+          attempts: maxAttempts,
+          backoff: { type: "exponential", delay: Math.max(500, baseDelayMs) },
+          removeOnComplete: 1000,
+          removeOnFail: 1000,
+        },
+      );
     } else {
       void processLocally(store, organizationId, documentId, job.id, localKey, {
         maxAttempts,
@@ -89,6 +89,10 @@ export async function enqueueKnowledgeDocument(
     }
     return job.id;
   } catch (error) {
+    if (error instanceof ActiveKnowledgeJobError) {
+      localJobs.delete(localKey);
+      return error.existingJobId;
+    }
     const message = error instanceof Error ? error.message : "Could not enqueue knowledge job";
     if (job) await store.updateKnowledgeJobStatus(organizationId, job.id, "failed", message);
     await store.setDocumentStatus(organizationId, documentId, "failed", message);
@@ -100,9 +104,11 @@ export async function enqueueKnowledgeDocument(
 export async function enqueuePendingLocalDocuments(store: DataStore, organizationId: string): Promise<void> {
   if (process.env.REDIS_URL || store.kind !== "memory") return;
   const documents = await store.listDocuments(organizationId);
-  await Promise.all(documents
-    .filter(document => document.status === "queued" && !localJobs.has(`${organizationId}:${document.id}`))
-    .map(document => enqueueKnowledgeDocument(store, organizationId, document.id)));
+  await Promise.all(
+    documents
+      .filter((document) => document.status === "queued" && !localJobs.has(`${organizationId}:${document.id}`))
+      .map((document) => enqueueKnowledgeDocument(store, organizationId, document.id)),
+  );
 }
 
 async function processLocally(
@@ -129,10 +135,9 @@ async function processLocally(
             await store.updateKnowledgeJobStatus(organizationId, jobId, "queued", retryNote);
             await store.setDocumentStatus(organizationId, documentId, "queued", retryNote);
           } catch {
-            // Best-effort status update before backoff
+            // Best-effort status persistence before backoff
           }
-          const jitter = options.baseDelayMs > 0 ? Math.floor(Math.random() * Math.min(250, options.baseDelayMs)) : 0;
-          const delay = options.baseDelayMs * Math.pow(2, attempt - 1) + jitter;
+          const delay = computeRetryDelayMs(attempt, options.baseDelayMs);
           await new Promise((resolve) => setTimeout(resolve, delay));
           continue;
         }

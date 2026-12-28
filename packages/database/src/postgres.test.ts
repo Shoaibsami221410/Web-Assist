@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import postgres from "postgres";
 import { PostgresStore } from "./postgres";
-import { PlanLimitError } from "./store";
+import { ActiveKnowledgeJobError, PlanLimitError } from "./store";
 import { DEMO_SETTINGS } from "./seed";
 import type { ChunkInput, UsageEvent } from "@webassist/types";
 
@@ -1063,6 +1063,52 @@ describe.skipIf(!livePgUrl)("Real PostgreSQL live concurrency & rollback verific
 
       // Stale version 0 must be rejected after v1 is committed
       await expect(store.replaceChunks(org.id, site.id, doc.id, 0, v1Chunks)).rejects.toThrow("Stale document version 0");
+
+      // 6. Real PostgreSQL atomic duplicate active-job prevention (5 parallel claims -> exactly 1 succeeds)
+      const jobAttempts = await Promise.allSettled(
+        Array.from({ length: 5 }, () => store.createKnowledgeJob(org.id, site.id, doc.id)),
+      );
+      const createdJobs = jobAttempts
+        .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<PostgresStore["createKnowledgeJob"]>>> => r.status === "fulfilled")
+        .map((r) => r.value);
+      const dupJobErrors = jobAttempts.filter(
+        (r) => r.status === "rejected" && r.reason instanceof ActiveKnowledgeJobError,
+      );
+      expect(createdJobs).toHaveLength(1);
+      expect(dupJobErrors).toHaveLength(4);
+
+      // Different document in the same org can claim its own job independently
+      const doc2 = await store.createDocument(org.id, {
+        websiteId: site.id,
+        title: "Second Audit Doc",
+        sourceType: "txt",
+        sourceUri: null,
+        rawText: "Independent doc",
+      });
+      const independentJob = await store.createKnowledgeJob(org.id, site.id, doc2.id);
+      expect(independentJob.documentId).toBe(doc2.id);
+
+      // 7. Real PostgreSQL crash recovery: simulate stuck processing job (started 30m ago)
+      const stuckJob = createdJobs[0]!;
+      await sql`
+        UPDATE knowledge_jobs
+        SET status = 'processing', started_at = now() - interval '30 minutes'
+        WHERE id = ${stuckJob.id} AND organization_id = ${org.id}`;
+      await store.setDocumentStatus(org.id, doc.id, "processing");
+
+      const recoveredCount = await store.recoverStaleKnowledgeJobs(15);
+      expect(recoveredCount).toBeGreaterThanOrEqual(1);
+      expect((await store.getDocument(org.id, doc.id))?.status).toBe("failed");
+
+      // After recovery, a fresh job can be claimed while preserving prior job history
+      const retryJob = await store.createKnowledgeJob(org.id, site.id, doc.id);
+      expect(retryJob.id).not.toBe(stuckJob.id);
+      const [jobHistoryRow] = await sql`
+        SELECT count(*)::int AS total,
+               count(*) FILTER (WHERE status = 'failed')::int AS failed,
+               count(*) FILTER (WHERE status = 'queued')::int AS queued
+        FROM knowledge_jobs WHERE organization_id = ${org.id} AND document_id = ${doc.id}`;
+      expect(jobHistoryRow).toEqual({ total: 2, failed: 1, queued: 1 });
     } finally {
       // Clean up temporary test org (ON DELETE CASCADE removes all child rows)
       if (createdOrgId) {

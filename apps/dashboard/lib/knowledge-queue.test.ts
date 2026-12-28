@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEMO, MemoryStore, seedMemoryStore } from "@webassist/database";
+import { Queue, UnrecoverableError, Worker } from "bullmq";
+import IORedis from "ioredis";
+import { computeRetryDelayMs, isRetryableIngestionError } from "@webassist/core";
+import { ActiveKnowledgeJobError, DEMO, MemoryStore, seedMemoryStore } from "@webassist/database";
 import { enqueueKnowledgeDocument, enqueuePendingLocalDocuments } from "./knowledge-queue";
 
 describe("local knowledge queue", () => {
@@ -131,4 +134,152 @@ describe("local knowledge queue", () => {
     expect(store.knowledgeJobs.get(jobId)?.status).toBe("failed");
     expect((await store.getDocument(DEMO.orgId, document.id))?.error).toContain("HTTP 404");
   });
+
+  it("classifies transient vs permanent errors and computes exponential backoff with jitter", () => {
+    expect(isRetryableIngestionError(new Error("Upstream HTTP 429 rate limited"))).toBe(true);
+    expect(isRetryableIngestionError(new Error("Upstream HTTP 503 service unavailable"))).toBe(true);
+    expect(isRetryableIngestionError(new Error("fetch failed: ETIMEDOUT"))).toBe(true);
+    expect(isRetryableIngestionError(new Error("That page returned HTTP 404"))).toBe(false);
+    expect(isRetryableIngestionError(new Error("That page returned HTTP 403"))).toBe(false);
+    expect(isRetryableIngestionError(new Error("PDF and DOCX parsing is not available yet."))).toBe(false);
+    expect(isRetryableIngestionError(new Error("Blocked private IP range"))).toBe(false);
+
+    expect(computeRetryDelayMs(1, 1000, () => 0)).toBe(1000);
+    expect(computeRetryDelayMs(2, 1000, () => 0)).toBe(2000);
+    expect(computeRetryDelayMs(3, 1000, () => 0.5)).toBe(4125);
+  });
+
+  it("clears stale error messages on retry recovery and marks failed after exhausting retries", async () => {
+    vi.stubEnv("REDIS_URL", "");
+    const store = new MemoryStore();
+    seedMemoryStore(store);
+
+    // Exhausted retries (3/3 transient failures)
+    const failingDoc = await store.createDocument(DEMO.orgId, {
+      websiteId: DEMO.websiteId,
+      title: "Always 503 doc",
+      sourceType: "faq",
+      sourceUri: null,
+      rawText: "# Down\n\nAlways fails.",
+    });
+    let failAttempts = 0;
+    const failJobId = await enqueueKnowledgeDocument(store, DEMO.orgId, failingDoc.id, {
+      maxAttempts: 3,
+      baseDelayMs: 5,
+      ingestFn: async () => {
+        failAttempts += 1;
+        throw new Error("Upstream HTTP 503 unavailable");
+      },
+    });
+    for (let i = 0; i < 80; i++) {
+      if (store.knowledgeJobs.get(failJobId)?.status === "failed") break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(failAttempts).toBe(3);
+    expect(store.knowledgeJobs.get(failJobId)?.status).toBe("failed");
+    expect((await store.getDocument(DEMO.orgId, failingDoc.id))?.status).toBe("failed");
+    expect((await store.getDocument(DEMO.orgId, failingDoc.id))?.error).toContain("HTTP 503");
+
+    // Subsequent re-sync after failed job is allowed and clears stale error on success
+    const recoverJobId = await enqueueKnowledgeDocument(store, DEMO.orgId, failingDoc.id, {
+      maxAttempts: 3,
+      baseDelayMs: 5,
+      ingestFn: async (s, orgId, docId) => {
+        await s.updateDocument(orgId, docId, { status: "indexed", error: null, chunkCount: 2, version: 1 });
+        return { documentId: docId, version: 1, chunkCount: 2, status: "indexed" };
+      },
+    });
+    expect(recoverJobId).not.toBe(failJobId);
+    for (let i = 0; i < 60; i++) {
+      if (store.knowledgeJobs.get(recoverJobId)?.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(store.knowledgeJobs.get(recoverJobId)?.status).toBe("completed");
+    expect((await store.getDocument(DEMO.orgId, failingDoc.id))?.status).toBe("indexed");
+    expect((await store.getDocument(DEMO.orgId, failingDoc.id))?.error).toBeNull();
+  });
+
+  it("prevents duplicate active jobs and recovers stale processing jobs after crash", async () => {
+    const store = new MemoryStore();
+    seedMemoryStore(store);
+    const doc = await store.createDocument(DEMO.orgId, {
+      websiteId: DEMO.websiteId,
+      title: "Crash recovery doc",
+      sourceType: "faq",
+      sourceUri: null,
+      rawText: "# Crash\n\nRecovered cleanly.",
+    });
+
+    const job1 = await store.createKnowledgeJob(DEMO.orgId, DEMO.websiteId, doc.id);
+    // Simultaneous duplicate claim on same document must fail with ActiveKnowledgeJobError
+    await expect(store.createKnowledgeJob(DEMO.orgId, DEMO.websiteId, doc.id)).rejects.toBeInstanceOf(
+      ActiveKnowledgeJobError,
+    );
+
+    // Simulate worker crash: mark job & doc as processing with old startedAt (30 minutes ago)
+    store.knowledgeJobs.set(job1.id, {
+      ...job1,
+      status: "processing",
+      startedAt: new Date(Date.now() - 30 * 60_000).toISOString(),
+    });
+    await store.setDocumentStatus(DEMO.orgId, doc.id, "processing");
+
+    const recovered = await store.recoverStaleKnowledgeJobs(15);
+    expect(recovered).toBe(1);
+    expect(store.knowledgeJobs.get(job1.id)?.status).toBe("failed");
+    expect((await store.getDocument(DEMO.orgId, doc.id))?.status).toBe("failed");
+
+    // After recovery, a new job can be claimed while preserving job1 history
+    const job2 = await store.createKnowledgeJob(DEMO.orgId, DEMO.websiteId, doc.id);
+    expect(job2.id).not.toBe(job1.id);
+    expect(store.knowledgeJobs.has(job1.id)).toBe(true);
+  });
+});
+
+const liveRedisUrl = process.env.TEST_REDIS_URL;
+
+describe.skipIf(!liveRedisUrl)("BullMQ + Redis live integration", () => {
+  it("retries transient failures and stops immediately on UnrecoverableError", async () => {
+    const queueName = `webassist-audit-${Date.now()}`;
+    const connection = new IORedis(liveRedisUrl!, { maxRetriesPerRequest: null, connectTimeout: 5000 });
+    const queue = new Queue(queueName, { connection });
+    let transientCalls = 0;
+    let permanentCalls = 0;
+
+    const worker = new Worker(
+      queueName,
+      async (job) => {
+        if (job.name === "transient") {
+          transientCalls += 1;
+          if (transientCalls < 2) throw new Error("HTTP 503 temporary");
+          return "ok";
+        }
+        permanentCalls += 1;
+        throw new UnrecoverableError("HTTP 404 permanent");
+      },
+      { connection },
+    );
+
+    try {
+      const j1 = await queue.add("transient", {}, { attempts: 3, backoff: { type: "exponential", delay: 50 } });
+      const j2 = await queue.add("permanent", {}, { attempts: 3, backoff: { type: "exponential", delay: 50 } });
+
+      for (let i = 0; i < 60; i++) {
+        const s1 = await j1.getState();
+        const s2 = await j2.getState();
+        if (s1 === "completed" && s2 === "failed") break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      expect(await j1.getState()).toBe("completed");
+      expect(transientCalls).toBe(2);
+      expect(await j2.getState()).toBe("failed");
+      expect(permanentCalls).toBe(1);
+    } finally {
+      await worker.close();
+      await queue.obliterate({ force: true });
+      await queue.close();
+      await connection.quit();
+    }
+  }, 15_000);
 });

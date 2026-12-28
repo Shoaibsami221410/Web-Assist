@@ -4,7 +4,7 @@ import type {
   UsageEvent, Website,
 } from "@webassist/types";
 import type { DataStore } from "./store";
-import { PlanLimitError } from "./store";
+import { ActiveKnowledgeJobError, PlanLimitError } from "./store";
 
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const ts = (v: unknown) => (v instanceof Date ? v.toISOString() : v == null ? null : String(v));
@@ -170,25 +170,39 @@ export class PostgresStore implements DataStore {
     return (await this.sql`DELETE FROM documents WHERE organization_id = ${orgId} AND id = ${id}`).count > 0;
   }
   async createKnowledgeJob(orgId: string, websiteId: string, documentId: string): Promise<KnowledgeJob> {
-    const [row] = await this.sql`
-      INSERT INTO knowledge_jobs (organization_id, website_id, document_id)
-      SELECT ${orgId}, w.id, d.id
-      FROM websites w
-      JOIN documents d ON d.website_id = w.id AND d.organization_id = w.organization_id
-      WHERE w.id = ${websiteId} AND w.organization_id = ${orgId} AND d.id = ${documentId}
-      RETURNING *`;
-    if (!row) throw new Error("Document not found");
-    return {
-      id: row.id,
-      organizationId: row.organization_id,
-      websiteId: row.website_id,
-      documentId: row.document_id,
-      status: row.status,
-      error: row.error,
-      queuedAt: ts(row.queued_at)!,
-      startedAt: ts(row.started_at),
-      completedAt: ts(row.completed_at),
-    };
+    return this.begin(async tx => {
+      // Lock the parent document row so concurrent enqueue calls cannot race to create duplicate active jobs.
+      const [doc] = await tx`
+        SELECT d.id
+        FROM documents d
+        JOIN websites w ON w.id = d.website_id AND w.organization_id = d.organization_id
+        WHERE d.id = ${documentId} AND d.website_id = ${websiteId} AND d.organization_id = ${orgId}
+        FOR NO KEY UPDATE OF d`;
+      if (!doc) throw new Error("Document not found");
+
+      const [existing] = await tx`
+        SELECT id FROM knowledge_jobs
+        WHERE organization_id = ${orgId} AND document_id = ${documentId}
+          AND status IN ('queued', 'processing')
+        LIMIT 1`;
+      if (existing) throw new ActiveKnowledgeJobError(existing.id);
+
+      const [row] = await tx`
+        INSERT INTO knowledge_jobs (organization_id, website_id, document_id)
+        VALUES (${orgId}, ${websiteId}, ${documentId})
+        RETURNING *`;
+      return {
+        id: row!.id,
+        organizationId: row!.organization_id,
+        websiteId: row!.website_id,
+        documentId: row!.document_id,
+        status: row!.status,
+        error: row!.error,
+        queuedAt: ts(row!.queued_at)!,
+        startedAt: ts(row!.started_at),
+        completedAt: ts(row!.completed_at),
+      };
+    });
   }
   async updateKnowledgeJobStatus(orgId: string, id: string, status: KnowledgeJobStatus, error: string | null = null) {
     await this.sql`
@@ -198,6 +212,31 @@ export class PostgresStore implements DataStore {
         started_at = CASE WHEN ${status} = 'processing' THEN COALESCE(started_at, now()) ELSE started_at END,
         completed_at = CASE WHEN ${status} IN ('completed','failed') THEN now() ELSE NULL END
       WHERE organization_id = ${orgId} AND id = ${id}`;
+  }
+  async recoverStaleKnowledgeJobs(olderThanMinutes = 15): Promise<number> {
+    const timeoutMessage = "Processing timed out after worker interruption. Ready to re-sync.";
+    return this.begin(async tx => {
+      const stale = await tx`
+        SELECT id, organization_id, document_id
+        FROM knowledge_jobs
+        WHERE status = 'processing'
+          AND started_at IS NOT NULL
+          AND started_at < now() - (${olderThanMinutes}::int * interval '1 minute')
+        FOR UPDATE SKIP LOCKED`;
+      if (!stale.length) return 0;
+
+      for (const row of stale) {
+        await tx`
+          UPDATE knowledge_jobs
+          SET status = 'failed', error = ${timeoutMessage}, completed_at = now()
+          WHERE id = ${row.id} AND organization_id = ${row.organization_id}`;
+        await tx`
+          UPDATE documents
+          SET status = 'failed', error = ${timeoutMessage}
+          WHERE id = ${row.document_id} AND organization_id = ${row.organization_id} AND status = 'processing'`;
+      }
+      return stale.length;
+    });
   }
 
   async replaceChunks(orgId: string, websiteId: string, documentId: string, version: number, chunks: ChunkInput[]) {

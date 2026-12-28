@@ -3,7 +3,7 @@ import { getMemoryStore } from "./memory";
 import { PostgresStore } from "./postgres";
 
 export type { DataStore } from "./store";
-export { PlanLimitError } from "./store";
+export { ActiveKnowledgeJobError, PlanLimitError } from "./store";
 export { MemoryStore, getMemoryStore } from "./memory";
 export { PostgresStore } from "./postgres";
 export { DEMO, DEMO_SETTINGS } from "./seed";

@@ -37,6 +37,8 @@ export interface DataStore {
   setDocumentStatus(orgId: string, documentId: string, status: DocumentStatus, error?: string | null): Promise<void>;
   createKnowledgeJob(orgId: string, websiteId: string, documentId: string): Promise<KnowledgeJob>;
   updateKnowledgeJobStatus(orgId: string, jobId: string, status: KnowledgeJobStatus, error?: string | null): Promise<void>;
+  /** Marks stuck processing jobs older than `olderThanMinutes` as failed so documents can be re-synced. */
+  recoverStaleKnowledgeJobs(olderThanMinutes?: number): Promise<number>;
 
   /** Writes chunks for a new document version, then atomically activates them and retires older versions. */
   replaceChunks(orgId: string, websiteId: string, documentId: string, version: number, chunks: ChunkInput[]): Promise<void>;
@@ -80,5 +82,14 @@ export class PlanLimitError extends Error {
   constructor(readonly resource: string, readonly limit: number) {
     super(`The plan limit for ${resource} (${limit}) has been reached`);
     this.name = "PlanLimitError";
+  }
+}
+
+export class ActiveKnowledgeJobError extends Error {
+  readonly code = "ACTIVE_JOB_EXISTS";
+
+  constructor(readonly existingJobId: string) {
+    super("An indexing job is already active for this document");
+    this.name = "ActiveKnowledgeJobError";
   }
 }

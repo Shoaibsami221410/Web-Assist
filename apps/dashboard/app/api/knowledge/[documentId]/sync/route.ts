@@ -23,6 +23,8 @@ export async function POST(
     return NextResponse.json({ error: "Invalid document id" }, { status: 400 });
   }
   const store = createStore();
+  // Recover any crashed/stuck processing jobs before attempting a manual re-sync.
+  await store.recoverStaleKnowledgeJobs(15);
   const existing = await store.getDocument(session.organizationId, documentId);
   if (!existing) {
     return NextResponse.json({ error: "Source not found" }, { status: 404 });

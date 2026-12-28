@@ -4,7 +4,7 @@ import type {
   ChunkInput, Conversation, KnowledgeDocument, KnowledgeJob, Membership, Message, Organization, PlanId, RetrievedChunk, UnansweredQuestion,
   UsageEvent, Website,
 } from "@webassist/types";
-import { PlanLimitError, type DataStore } from "./store";
+import { ActiveKnowledgeJobError, PlanLimitError, type DataStore } from "./store";
 import { seedMemoryStore } from "./seed";
 
 interface StoredChunk extends ChunkInput {
@@ -135,6 +135,13 @@ export class MemoryStore implements DataStore {
       this.getDocument(orgId, documentId),
     ]);
     if (!website || !document || document.websiteId !== websiteId) throw new Error("Document not found");
+    const active = [...this.knowledgeJobs.values()].find(
+      (j) =>
+        j.organizationId === orgId &&
+        j.documentId === documentId &&
+        (j.status === "queued" || j.status === "processing"),
+    );
+    if (active) throw new ActiveKnowledgeJobError(active.id);
     const job: KnowledgeJob = {
       id: randomUUID(),
       organizationId: orgId,
@@ -148,6 +155,23 @@ export class MemoryStore implements DataStore {
     };
     this.knowledgeJobs.set(job.id, job);
     return job;
+  }
+
+  async recoverStaleKnowledgeJobs(olderThanMinutes = 15): Promise<number> {
+    const cutoff = Date.now() - olderThanMinutes * 60_000;
+    const message = "Processing timed out after worker interruption. Ready to re-sync.";
+    let recovered = 0;
+    for (const [id, job] of this.knowledgeJobs.entries()) {
+      if (job.status !== "processing" || !job.startedAt) continue;
+      if (new Date(job.startedAt).getTime() >= cutoff) continue;
+      this.knowledgeJobs.set(id, { ...job, status: "failed", error: message, completedAt: now() });
+      const doc = this.documents.get(job.documentId);
+      if (doc && doc.organizationId === job.organizationId && doc.status === "processing") {
+        this.documents.set(doc.id, { ...doc, status: "failed", error: message });
+      }
+      recovered += 1;
+    }
+    return recovered;
   }
 
   async updateKnowledgeJobStatus(orgId: string, id: string, status: KnowledgeJob["status"], error: string | null = null) {
