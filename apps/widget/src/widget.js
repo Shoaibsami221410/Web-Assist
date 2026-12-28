@@ -198,9 +198,9 @@
       box-shadow: var(--wa-shadow-launcher);
       color: var(--wa-on-brand);
       display: inline-flex;
-      gap: 10px;
-      height: 52px;
-      padding: 6px 18px 6px 8px;
+      gap: 9px;
+      height: 46px;
+      padding: 5px 15px 5px 6px;
       transition: transform 300ms var(--wa-ease), box-shadow 300ms var(--wa-ease), opacity 300ms var(--wa-ease);
     }
     .launcher:hover { transform: translateY(-2px); }
@@ -210,20 +210,20 @@
       background: rgba(0, 0, 0, 0.12);
       border-radius: 9999px;
       display: flex;
-      height: 38px;
+      height: 34px;
       justify-content: center;
       position: relative;
-      width: 38px;
+      width: 34px;
     }
     .presence-dot {
       background: #34d399;
       border: 2px solid var(--wa-brand);
       border-radius: 9999px;
       bottom: 0;
-      height: 11px;
+      height: 10px;
       position: absolute;
       right: 0;
-      width: 11px;
+      width: 10px;
     }
     .launcher-text {
       display: flex;
@@ -231,14 +231,14 @@
       text-align: left;
     }
     .launcher-title {
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 600;
-      line-height: 18px;
+      line-height: 16px;
       white-space: nowrap;
     }
     .launcher-sub {
       font-size: 11px;
-      line-height: 14px;
+      line-height: 13px;
       opacity: 0.85;
       white-space: nowrap;
     }
@@ -248,7 +248,7 @@
       border-radius: 9999px;
       justify-content: center;
       padding: 0;
-      width: 52px;
+      width: 46px;
     }
     :host([data-open="true"]) .launcher-text,
     :host([data-open="true"]) .launcher-icon-open { display: none; }
@@ -269,13 +269,13 @@
     .panel {
       background: var(--wa-panel-bg);
       border: 1px solid var(--wa-border);
-      border-radius: 20px;
-      bottom: 66px;
+      border-radius: 18px;
+      bottom: 58px;
       box-shadow: var(--wa-shadow-panel);
       display: flex;
       flex-direction: column;
-      height: min(620px, calc(100vh - 108px));
-      height: min(620px, calc(100dvh - 108px));
+      height: min(490px, 72vh, calc(100vh - 110px));
+      height: min(490px, 72dvh, calc(100dvh - 110px));
       opacity: 0;
       overflow: hidden;
       pointer-events: none;
@@ -284,7 +284,7 @@
       transform: translateY(14px) scale(0.97);
       transform-origin: bottom right;
       transition: opacity 320ms var(--wa-ease), transform 320ms var(--wa-ease);
-      width: min(400px, calc(100vw - 32px));
+      width: min(352px, calc(100vw - 32px));
     }
     :host([data-open="true"]) .panel {
       opacity: 1;
@@ -299,29 +299,29 @@
       background: var(--wa-header-bg);
       border-bottom: 1px solid var(--wa-border);
       display: flex;
-      gap: 12px;
+      gap: 10px;
       justify-content: space-between;
-      padding: 14px 16px;
+      padding: 11px 14px;
     }
     .identity {
       align-items: center;
       display: flex;
-      gap: 12px;
+      gap: 10px;
       min-width: 0;
     }
     .avatar {
       align-items: center;
       background: var(--wa-brand);
-      border-radius: 12px;
+      border-radius: 10px;
       color: var(--wa-on-brand);
       display: flex;
       flex-shrink: 0;
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 600;
-      height: 38px;
+      height: 34px;
       justify-content: center;
       position: relative;
-      width: 38px;
+      width: 34px;
     }
     .avatar-dot {
       background: #34d399;
@@ -385,10 +385,10 @@
       display: flex;
       flex: 1;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
       overflow-y: auto;
       overscroll-behavior: contain;
-      padding: 16px;
+      padding: 14px;
       scroll-behavior: smooth;
     }
     .turn {
@@ -627,11 +627,13 @@
       border: 0;
       color: var(--wa-ink);
       flex: 1;
+      font-size: 13.5px;
       line-height: 20px;
-      max-height: 112px;
-      min-height: 24px;
+      max-height: 96px;
+      min-height: 20px;
       min-width: 0;
       outline: none;
+      overflow-y: hidden;
       padding: 6px 0;
       resize: none;
     }
@@ -640,15 +642,15 @@
       align-items: center;
       background: var(--wa-brand);
       border: 0;
-      border-radius: 10px;
+      border-radius: 9px;
       color: var(--wa-on-brand);
       display: inline-flex;
       flex-shrink: 0;
-      height: 36px;
+      height: 32px;
       justify-content: center;
       padding: 0;
       transition: opacity 220ms var(--wa-ease), transform 220ms var(--wa-ease);
-      width: 36px;
+      width: 32px;
     }
     .send:hover:not(:disabled) { opacity: 0.9; }
     .send:active:not(:disabled) { transform: scale(0.95); }
@@ -676,13 +678,17 @@
     :host([data-position="bottom-left"]) { left: 20px; right: auto; }
     :host([data-position="bottom-left"]) .panel { left: 0; right: auto; transform-origin: bottom left; }
 
-    @media (max-width: 480px) {
+    @media (max-width: 520px) {
       :host { bottom: calc(12px + env(safe-area-inset-bottom, 0px)); right: 12px; }
       :host([data-position="bottom-left"]) { left: 12px; right: auto; }
+      .launcher { height: 44px; padding: 4px 14px 4px 5px; }
+      .launcher-icon-wrap { height: 32px; width: 32px; }
+      :host([data-open="true"]) .launcher { width: 44px; }
       .panel {
-        bottom: 64px;
-        height: min(600px, calc(100vh - 96px));
-        height: min(600px, calc(100dvh - 96px));
+        border-radius: 16px;
+        bottom: 54px;
+        height: min(460px, 70vh, calc(100vh - 84px));
+        height: min(460px, 70dvh, calc(100dvh - 84px));
         width: calc(100vw - 24px);
       }
       .launcher-sub { display: none; }
@@ -827,7 +833,9 @@
 
   function autoResizeInput() {
     input.style.height = "auto";
-    input.style.height = Math.min(input.scrollHeight, 112) + "px";
+    const nextHeight = Math.min(input.scrollHeight, 96);
+    input.style.height = nextHeight + "px";
+    input.style.overflowY = input.scrollHeight > 96 ? "auto" : "hidden";
     if (!busy) {
       sendBtn.disabled = !input.value.trim() || !config;
     }
