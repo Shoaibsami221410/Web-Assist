@@ -30,6 +30,22 @@ const mapMsg = (r: Row): Message => ({
   createdAt: ts(r.created_at)!,
 });
 
+const RETRYABLE_PG_CODES = new Set(["40P01", "40001"]);
+
+async function runWithRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+  let attempt = 0;
+  for (;;) {
+    attempt += 1;
+    try {
+      return await fn();
+    } catch (error) {
+      const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code) : "";
+      if (!RETRYABLE_PG_CODES.has(code) || attempt >= maxAttempts) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 15 * attempt));
+    }
+  }
+}
+
 /**
  * Postgres + pgvector adapter. Connects with a server-side role; tenant scoping is enforced by the explicit
  * `organization_id = ${orgId}` predicate in every statement (RLS additionally protects direct client access).
@@ -37,6 +53,10 @@ const mapMsg = (r: Row): Message => ({
 export class PostgresStore implements DataStore {
   readonly kind = "postgres" as const;
   constructor(private sql: postgres.Sql) {}
+
+  private begin<T>(fn: (tx: postgres.TransactionSql) => Promise<T>): Promise<T> {
+    return runWithRetry(() => this.sql.begin(fn) as Promise<T>);
+  }
 
   static fromUrl(url: string) {
     const isLocal = /^postgres(ql)?:\/\/[^/]*@(localhost|127\.0\.0\.1|\[::1\])/i.test(url);
@@ -61,7 +81,7 @@ export class PostgresStore implements DataStore {
   async createOrganizationWithOwner(input: { name: string; userId: string; planId?: PlanId }): Promise<Organization> {
     const cleanName = input.name.trim() || "My workspace";
     const planId = input.planId ?? "free";
-    return await this.sql.begin(async tx => {
+    return await this.begin(async tx => {
       const [org] = await tx`
         INSERT INTO organizations (name, plan_id, status)
         VALUES (${cleanName}, ${planId}, 'active')
@@ -87,8 +107,9 @@ export class PostgresStore implements DataStore {
     return r ? mapWebsite(r) : null;
   }
   async createWebsite(orgId: string, input: { domain: string; allowedOrigins: string[]; settings: Website["settings"] }, maxWebsites: number) {
-    return this.sql.begin(async tx => {
-      const [organization] = await tx`SELECT id FROM organizations WHERE id = ${orgId} FOR UPDATE`;
+    return this.begin(async tx => {
+      // FOR NO KEY UPDATE serializes concurrent limit checks without blocking FK FOR KEY SHARE child inserts.
+      const [organization] = await tx`SELECT id FROM organizations WHERE id = ${orgId} FOR NO KEY UPDATE`;
       if (!organization) throw new Error("Organization not found");
       const [count] = await tx`SELECT count(*)::int AS n FROM websites WHERE organization_id = ${orgId}`;
       if (Number(count?.n ?? 0) >= maxWebsites) throw new PlanLimitError("websites", maxWebsites);
@@ -179,7 +200,19 @@ export class PostgresStore implements DataStore {
   }
 
   async replaceChunks(orgId: string, websiteId: string, documentId: string, version: number, chunks: ChunkInput[]) {
-    await this.sql.begin(async tx => {
+    await this.begin(async tx => {
+      // Lock the parent document row so concurrent replacements serialize cleanly and cannot duplicate or regress versions.
+      const [doc] = await tx`
+        SELECT id, version FROM documents
+        WHERE id = ${documentId} AND organization_id = ${orgId} AND website_id = ${websiteId}
+        FOR NO KEY UPDATE`;
+      if (!doc) throw new Error("Document not found");
+      if (Number(doc.version ?? 0) > version) {
+        throw new Error(`Stale document version ${version}; current version is ${doc.version}`);
+      }
+      // Clear any prior rows for the same target version so retried/duplicate version runs cannot double-insert.
+      await tx`DELETE FROM knowledge_chunks
+               WHERE organization_id = ${orgId} AND document_id = ${documentId} AND document_version = ${version}`;
       for (const c of chunks) {
         await tx`
           INSERT INTO knowledge_chunks (organization_id, website_id, document_id, document_version, content, heading_path,
@@ -187,11 +220,13 @@ export class PostgresStore implements DataStore {
           VALUES (${orgId}, ${websiteId}, ${documentId}, ${version}, ${c.content}, ${c.headingPath}, ${c.pageNumber ?? null},
             ${c.tokenCount}, ${vec(c.embedding)}::vector, ${c.embeddingModel}, false)`;
       }
-      // Atomic version swap: activate the new version, delete older ones, in the same transaction.
+      // Atomic version swap: activate the new version, delete older ones, and advance document version in the same transaction.
       await tx`UPDATE knowledge_chunks SET is_active = true
                WHERE organization_id = ${orgId} AND document_id = ${documentId} AND document_version = ${version}`;
       await tx`DELETE FROM knowledge_chunks
                WHERE organization_id = ${orgId} AND document_id = ${documentId} AND document_version <> ${version}`;
+      await tx`UPDATE documents SET version = GREATEST(version, ${version})
+               WHERE organization_id = ${orgId} AND id = ${documentId}`;
     });
   }
 
@@ -265,7 +300,7 @@ export class PostgresStore implements DataStore {
     return rows.map(r => ({ id: r.id, question: r.content, createdAt: ts(r.created_at)! }));
   }
   async addMessage(orgId: string, i: Parameters<DataStore["addMessage"]>[1]) {
-    return this.sql.begin(async tx => {
+    return this.begin(async tx => {
       const [r] = await tx`
         INSERT INTO messages (organization_id, conversation_id, role, content, sources, confidence, status, latency_ms)
         SELECT ${orgId}, c.id, ${i.role}, ${i.content}, ${tx.json((i.sources ?? []) as never)}, ${i.confidence ?? null},
@@ -273,7 +308,10 @@ export class PostgresStore implements DataStore {
         FROM conversations c WHERE c.id = ${i.conversationId} AND c.organization_id = ${orgId}
         RETURNING *`;
       if (!r) throw new Error("Conversation not found");
-      await tx`UPDATE conversations SET last_message_at = now() WHERE id = ${i.conversationId} AND organization_id = ${orgId}`;
+      await tx`
+        UPDATE conversations
+        SET last_message_at = GREATEST(last_message_at, ${r.created_at})
+        WHERE id = ${i.conversationId} AND organization_id = ${orgId}`;
       return mapMsg(r);
     });
   }
@@ -297,8 +335,9 @@ export class PostgresStore implements DataStore {
       VALUES (${e.organizationId}, ${e.websiteId}, ${e.messageId}, ${e.model}, ${e.inputTokens}, ${e.outputTokens}, ${e.costMicros}, ${e.billable}, ${e.status})`;
   }
   async reserveMonthlyUsage(orgId: string, websiteId: string, since: Date, limit: number) {
-    return this.sql.begin(async tx => {
-      const [organization] = await tx`SELECT id FROM organizations WHERE id = ${orgId} FOR UPDATE`;
+    return this.begin(async tx => {
+      // FOR NO KEY UPDATE serializes quota reservations without conflicting with FK FOR KEY SHARE inserts.
+      const [organization] = await tx`SELECT id FROM organizations WHERE id = ${orgId} FOR NO KEY UPDATE`;
       if (!organization) throw new Error("Organization not found");
       await tx`DELETE FROM usage_reservations WHERE organization_id = ${orgId} AND created_at < now() - interval '20 minutes'`;
       const [count] = await tx`
@@ -315,7 +354,7 @@ export class PostgresStore implements DataStore {
     });
   }
   async completeMonthlyUsage(reservationId: string, event: UsageEvent) {
-    await this.sql.begin(async tx => {
+    await this.begin(async tx => {
       const [reservation] = await tx`SELECT organization_id, website_id FROM usage_reservations WHERE id = ${reservationId} FOR UPDATE`;
       if (!reservation || reservation.organization_id !== event.organizationId || reservation.website_id !== event.websiteId) {
         throw new Error("Monthly usage reservation not found");
