@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type postgres from "postgres";
+import postgres from "postgres";
 import { PostgresStore } from "./postgres";
 import { PlanLimitError } from "./store";
 import { DEMO_SETTINGS } from "./seed";
@@ -332,10 +332,16 @@ function createTransactionalPgHarness(options?: {
       return [];
     }
 
-    // 8. INSERT INTO knowledge_chunks
+    // 8. INSERT INTO knowledge_chunks (batched unnest)
     if (text.startsWith("INSERT INTO knowledge_chunks")) {
-      const [orgId, websiteId, documentId, version, content] = values as [string, string, string, number, string];
-      const row = {
+      const [orgId, websiteId, documentId, version, contents] = values as [
+        string,
+        string,
+        string,
+        number,
+        string[],
+      ];
+      const rows = contents.map((content) => ({
         id: nextUuid("chunk"),
         organization_id: orgId,
         website_id: websiteId,
@@ -343,9 +349,11 @@ function createTransactionalPgHarness(options?: {
         document_version: version,
         content,
         is_active: false,
-      };
-      stage((s) => s.knowledge_chunks.set(row.id, row));
-      return [row];
+      }));
+      stage((s) => {
+        for (const row of rows) s.knowledge_chunks.set(row.id, row);
+      });
+      return rows;
     }
 
     // 9. UPDATE knowledge_chunks SET is_active = true
@@ -935,4 +943,132 @@ describe("PostgresStore second-level transaction audit", () => {
     expect(attempts).toBe(1);
     expect(harness.state.websites.size).toBe(1);
   });
+});
+
+const livePgUrl = process.env.TEST_POSTGRES_URL;
+
+describe.skipIf(!livePgUrl)("Real PostgreSQL live concurrency & rollback verification", () => {
+  const unitVec = (seed: number) => {
+    const arr = new Array<number>(1536).fill(0);
+    arr[seed % 1536] = 1;
+    return arr;
+  };
+
+  it("enforces website limit, usage quota, duplicate completion, monotonic timestamps, and batched replaceChunks on real PostgreSQL", async () => {
+    const isLocal = /^postgres(ql)?:\/\/[^/]*@(localhost|127\.0\.0\.1|\[::1\])/i.test(livePgUrl!);
+    const sql = postgres(livePgUrl!, {
+      max: 6,
+      idle_timeout: 10,
+      connect_timeout: 15,
+      prepare: false,
+      ...(isLocal ? {} : { ssl: "require" }),
+    });
+    const store = new PostgresStore(sql);
+    const testUserId = "00000000-0000-4000-8000-000000000099";
+    let createdOrgId: string | null = null;
+
+    try {
+      // 1. Atomic org + owner creation
+      const org = await store.createOrganizationWithOwner({
+        name: "__audit_concurrency_test__",
+        userId: testUserId,
+        planId: "starter",
+      });
+      createdOrgId = org.id;
+
+      // 2. Real concurrent createWebsite (5 parallel requests vs limit 2)
+      const siteAttempts = await Promise.allSettled(
+        Array.from({ length: 5 }, (_, i) =>
+          store.createWebsite(
+            org.id,
+            {
+              domain: `audit-${i}-${Date.now()}.example.com`,
+              allowedOrigins: [`https://audit-${i}.example.com`],
+              settings: DEMO_SETTINGS,
+            },
+            2,
+          ),
+        ),
+      );
+      const createdSites = siteAttempts
+        .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<PostgresStore["createWebsite"]>>> => r.status === "fulfilled")
+        .map((r) => r.value);
+      const limitRejected = siteAttempts.filter(
+        (r) => r.status === "rejected" && r.reason instanceof PlanLimitError,
+      );
+      expect(createdSites).toHaveLength(2);
+      expect(limitRejected).toHaveLength(3);
+
+      const site = createdSites[0]!;
+
+      // 3. Real concurrent reserveMonthlyUsage (6 parallel requests vs limit 3) + duplicate completeMonthlyUsage
+      const since = new Date(Date.now() - 86_400_000);
+      const resAttempts = await Promise.all(
+        Array.from({ length: 6 }, () => store.reserveMonthlyUsage(org.id, site.id, since, 3)),
+      );
+      const grantedRes = resAttempts.filter((id): id is string => Boolean(id));
+      expect(grantedRes).toHaveLength(3);
+
+      const dupCompletions = await Promise.allSettled(
+        Array.from({ length: 3 }, () =>
+          store.completeMonthlyUsage(grantedRes[0]!, {
+            organizationId: org.id,
+            websiteId: site.id,
+            messageId: null,
+            model: "gemini-3.5-flash-lite",
+            inputTokens: 10,
+            outputTokens: 10,
+            costMicros: 5,
+            billable: true,
+            status: "ok",
+          }),
+        ),
+      );
+      expect(dupCompletions.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(dupCompletions.filter((r) => r.status === "rejected")).toHaveLength(2);
+      expect(await store.countBillableMessages(org.id, since)).toBe(1);
+
+      // 4. Real concurrent addMessage monotonicity
+      const conv = await store.createConversation(org.id, site.id, "audit-visitor");
+      const addedMsgs = await Promise.all(
+        Array.from({ length: 4 }, (_, i) =>
+          store.addMessage(org.id, { conversationId: conv.id, role: "visitor", content: `Concurrent msg ${i}` }),
+        ),
+      );
+      const refreshedConv = await store.getConversation(org.id, conv.id);
+      const maxCreatedMs = Math.max(...addedMsgs.map((m) => new Date(m.createdAt).getTime()));
+      expect(new Date(refreshedConv!.lastMessageAt).getTime()).toBeGreaterThanOrEqual(maxCreatedMs);
+
+      // 5. Real concurrent batched replaceChunks (1536-dim pgvector + same version + stale version rejection)
+      const doc = await store.createDocument(org.id, {
+        websiteId: site.id,
+        title: "Audit Doc",
+        sourceType: "txt",
+        sourceUri: null,
+        rawText: "Audit content",
+      });
+      const v1Chunks: ChunkInput[] = [
+        { content: "Chunk A", headingPath: "Intro", tokenCount: 12, embedding: unitVec(1), embeddingModel: "gemini-embedding-001" },
+        { content: "Chunk B", headingPath: "FAQ", tokenCount: 15, embedding: unitVec(2), embeddingModel: "gemini-embedding-001" },
+      ];
+      await Promise.all([
+        store.replaceChunks(org.id, site.id, doc.id, 1, v1Chunks),
+        store.replaceChunks(org.id, site.id, doc.id, 1, v1Chunks),
+      ]);
+      const [chunkCountRow] = await sql`
+        SELECT count(*)::int AS n, count(*) FILTER (WHERE is_active)::int AS active
+        FROM knowledge_chunks WHERE organization_id = ${org.id} AND document_id = ${doc.id}`;
+      expect(chunkCountRow?.n).toBe(2);
+      expect(chunkCountRow?.active).toBe(2);
+
+      // Stale version 0 must be rejected after v1 is committed
+      await expect(store.replaceChunks(org.id, site.id, doc.id, 0, v1Chunks)).rejects.toThrow("Stale document version 0");
+    } finally {
+      // Clean up temporary test org (ON DELETE CASCADE removes all child rows)
+      if (createdOrgId) {
+        await sql`DELETE FROM organizations WHERE id = ${createdOrgId}`;
+      }
+      await sql.end({ timeout: 5 });
+    }
+  }, 60_000);
 });

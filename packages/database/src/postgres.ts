@@ -41,7 +41,8 @@ async function runWithRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T
     } catch (error) {
       const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code) : "";
       if (!RETRYABLE_PG_CODES.has(code) || attempt >= maxAttempts) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 15 * attempt));
+      const jitterMs = Math.floor(Math.random() * 25);
+      await new Promise((resolve) => setTimeout(resolve, 15 * attempt + jitterMs));
     }
   }
 }
@@ -213,12 +214,29 @@ export class PostgresStore implements DataStore {
       // Clear any prior rows for the same target version so retried/duplicate version runs cannot double-insert.
       await tx`DELETE FROM knowledge_chunks
                WHERE organization_id = ${orgId} AND document_id = ${documentId} AND document_version = ${version}`;
-      for (const c of chunks) {
+      if (chunks.length > 0) {
+        const contents = chunks.map(c => c.content);
+        const headingPaths = chunks.map(c => c.headingPath ?? null);
+        const pageNumbers = chunks.map(c => c.pageNumber ?? null);
+        const tokenCounts = chunks.map(c => c.tokenCount);
+        const embeddings = chunks.map(c => vec(c.embedding));
+        const models = chunks.map(c => c.embeddingModel);
         await tx`
-          INSERT INTO knowledge_chunks (organization_id, website_id, document_id, document_version, content, heading_path,
-            page_number, token_count, embedding, embedding_model, is_active)
-          VALUES (${orgId}, ${websiteId}, ${documentId}, ${version}, ${c.content}, ${c.headingPath}, ${c.pageNumber ?? null},
-            ${c.tokenCount}, ${vec(c.embedding)}::vector, ${c.embeddingModel}, false)`;
+          INSERT INTO knowledge_chunks (
+            organization_id, website_id, document_id, document_version,
+            content, heading_path, page_number, token_count, embedding, embedding_model, is_active
+          )
+          SELECT
+            ${orgId}::uuid, ${websiteId}::uuid, ${documentId}::uuid, ${version}::int,
+            u.content, u.heading_path, u.page_number, u.token_count, u.embedding::vector, u.embedding_model, false
+          FROM unnest(
+            ${contents}::text[],
+            ${headingPaths}::text[],
+            ${pageNumbers}::int[],
+            ${tokenCounts}::int[],
+            ${embeddings}::text[],
+            ${models}::text[]
+          ) AS u(content, heading_path, page_number, token_count, embedding, embedding_model)`;
       }
       // Atomic version swap: activate the new version, delete older ones, and advance document version in the same transaction.
       await tx`UPDATE knowledge_chunks SET is_active = true
