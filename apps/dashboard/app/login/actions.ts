@@ -204,7 +204,23 @@ export async function signInWithGoogle(formData: FormData) {
 export async function signInDemo() {
   if (process.env.NODE_ENV === "production") redirect("/login");
   const demoUser = getLocalDemoUser();
-  await setLocalSessionCookie(demoUser);
+  const store = createStore();
+  let organizationId = demoUser.organizationId;
+  const existingOrg = await store.getOrganization(organizationId);
+  if (!existingOrg) {
+    const memberships = await store.getMembershipsForUser(demoUser.id);
+    if (memberships[0]) {
+      organizationId = memberships[0].organizationId;
+    } else {
+      const created = await store.createOrganizationWithOwner({
+        name: "Dhaka Threads (Demo)",
+        userId: demoUser.id,
+        planId: "starter",
+      });
+      organizationId = created.id;
+    }
+  }
+  await setLocalSessionCookie({ ...demoUser, organizationId });
   redirect("/dashboard");
 }
 
