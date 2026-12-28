@@ -17,6 +17,11 @@ import {
   UploadSimple,
   WarningCircle,
 } from "@phosphor-icons/react";
+import {
+  formatFileSize,
+  UPLOAD_ACCEPT_ATTR,
+  validateClientUploadFile,
+} from "@webassist/validation";
 
 interface DocumentRow {
   id: string;
@@ -38,9 +43,6 @@ const tabs: { id: TabId; label: string; Icon: typeof Globe }[] = [
   { id: "manual", label: "FAQ or URL", Icon: Question },
 ];
 
-const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
-const ALLOWED_EXTENSIONS = [".csv", ".md", ".markdown", ".txt", ".json"];
-
 interface KnowledgeFieldErrors {
   crawlUrl?: string;
   profile?: string;
@@ -50,19 +52,6 @@ interface KnowledgeFieldErrors {
   url?: string;
   title?: string;
   text?: string;
-}
-
-function validateUploadFile(file: File | null): string | null {
-  if (!file) return "Choose a CSV, Markdown, TXT, or JSON file first.";
-  const lowerName = file.name.toLowerCase();
-  if (!ALLOWED_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) {
-    return "Unsupported file type. Upload a CSV, Markdown, TXT, or JSON file.";
-  }
-  if (file.size > MAX_UPLOAD_BYTES) {
-    const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
-    return `File is ${sizeMb} MB. Upload a file smaller than 2 MB.`;
-  }
-  return null;
 }
 
 function FieldError({ id, message }: { id: string; message?: string }) {
@@ -108,7 +97,9 @@ export function KnowledgeManager({
 
   // File upload state
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadingRef = useRef(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
 
   // Manual single source state
   const [manualMode, setManualMode] = useState<"faq" | "url" | "txt">("faq");
@@ -261,32 +252,60 @@ export function KnowledgeManager({
 
   async function handleFileUpload(event: React.FormEvent) {
     event.preventDefault();
+    if (saving || uploadingRef.current) return;
     clearFeedback();
-    const fileError = validateUploadFile(selectedFile);
+    const fileError = validateClientUploadFile(selectedFile);
     if (fileError || !selectedFile) {
-      setFieldErrors({ file: fileError ?? "Choose a CSV, Markdown, TXT, or JSON file first." });
+      setFieldErrors({ file: fileError ?? "Choose a PDF, DOCX, CSV, TXT, Markdown, HTML, or JSON file first." });
       return;
     }
 
+    uploadingRef.current = true;
     setSaving(true);
+    setUploadProgress(0);
     try {
       const formData = new FormData();
       formData.set("websiteId", websiteId);
       formData.set("file", selectedFile);
-      const response = await fetch("/api/knowledge/upload", {
-        method: "POST",
-        body: formData,
+
+      const result = await new Promise<{ document: DocumentRow; error?: string }>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/knowledge/upload");
+        xhr.upload.onprogress = (progressEvent) => {
+          if (progressEvent.lengthComputable && progressEvent.total > 0) {
+            const pct = Math.min(95, Math.round((progressEvent.loaded / progressEvent.total) * 95));
+            setUploadProgress(pct);
+          }
+        };
+        xhr.onload = () => {
+          setUploadProgress(100);
+          let payload: { document?: DocumentRow; error?: string } = {};
+          try {
+            payload = JSON.parse(xhr.responseText || "{}");
+          } catch {
+            // Non-JSON error response
+          }
+          if (xhr.status >= 200 && xhr.status < 300 && payload.document) {
+            resolve({ document: payload.document });
+          } else {
+            reject(new Error(payload.error ?? "File upload failed."));
+          }
+        };
+        xhr.onerror = () => reject(new Error("Network connection interrupted during file upload."));
+        xhr.send(formData);
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? "File upload failed.");
+
       setDocuments((current) => [result.document, ...current]);
       setSelectedFile(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
-      setMessage("File uploaded and queued for indexing.");
+      setMessage("Document validated, uploaded, and queued for indexing.");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "File upload failed.");
+      const msg = caught instanceof Error ? caught.message : "File upload failed.";
+      setFieldErrors({ file: msg });
     } finally {
+      uploadingRef.current = false;
       setSaving(false);
+      setUploadProgress(null);
     }
   }
 
@@ -650,7 +669,7 @@ export function KnowledgeManager({
             </form>
           ) : null}
 
-          {/* TAB 3: Upload File (CSV Catalog, MD, TXT, JSON) */}
+          {/* TAB 3: Upload File (PDF, DOCX, CSV, TXT, MD, HTML, JSON) */}
           {tab === "upload" ? (
             !canUploadFiles ? (
               <div className="rounded-2xl border border-[#E8C547]/40 bg-[#131209] p-5 grid gap-3">
@@ -660,8 +679,8 @@ export function KnowledgeManager({
                 </div>
                 <p className="title-3 text-[#FFFFFF]">File &amp; document uploads</p>
                 <p className="caption-2 text-[#A1A1AA]">
-                  Upload CSV catalogs, Markdown guides, TXT policies, and JSON FAQs directly into your knowledge base.
-                  Available on the Starter plan and above.
+                  Upload PDF brochures, Word guides, CSV catalogs, Markdown, TXT, HTML, and JSON documents directly
+                  into your knowledge base. Available on the Starter plan and above.
                 </p>
                 <Link href="/billing" className="btn-primary button-sm w-full mt-1">
                   Upgrade to Starter
@@ -669,34 +688,50 @@ export function KnowledgeManager({
               </div>
             ) : (
             <form onSubmit={handleFileUpload} noValidate className="grid gap-4">
-              <p className="caption-2 text-[#A1A1AA]">
-                Upload a CSV product catalog, Markdown guide, TXT policy, or JSON FAQ file (up to 2 MB). CSV rows
-                automatically format into searchable product cards.
-              </p>
+              <div className="grid gap-2">
+                <p className="caption-2 text-[#A1A1AA]">
+                  Upload your policies, brochures, or product catalogs. Every file is scanned for format integrity
+                  before indexing.
+                </p>
+                <div className="flex flex-wrap gap-1.5" aria-label="Supported file types and maximum sizes">
+                  <span className="caption-5 font-mono rounded-md border border-[#313131] bg-[#1F1F1F] px-2 py-0.5 text-[#E4E4E7]">
+                    PDF · DOCX ≤ 20 MB
+                  </span>
+                  <span className="caption-5 font-mono rounded-md border border-[#313131] bg-[#1F1F1F] px-2 py-0.5 text-[#E4E4E7]">
+                    CSV ≤ 10 MB
+                  </span>
+                  <span className="caption-5 font-mono rounded-md border border-[#313131] bg-[#1F1F1F] px-2 py-0.5 text-[#E4E4E7]">
+                    TXT · MD · HTML · JSON ≤ 5 MB
+                  </span>
+                </div>
+              </div>
 
               <div className="grid gap-2">
                 <label
                   htmlFor="knowledge-file"
-                  className={`flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed bg-[#1F1F1F] p-6 text-center cursor-pointer transition-colors duration-300 ${
+                  className={`flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed bg-[#1F1F1F] p-6 text-center transition-colors duration-300 ${
+                    saving ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                  } ${
                     fieldErrors.file
                       ? "border-[#F87171]"
                       : "border-[#52525b] hover:border-[#E8C547]"
                   }`}
                 >
                   <UploadSimple size={24} weight="regular" aria-hidden="true" className="text-[#E8C547]" />
-                  <span className="title-4 text-[#FFFFFF]">
-                    {selectedFile ? selectedFile.name : "Choose a CSV, MD, TXT, or JSON file"}
+                  <span className="title-4 text-[#FFFFFF] break-all">
+                    {selectedFile ? selectedFile.name : "Choose a PDF, DOCX, CSV, TXT, MD, HTML, or JSON file"}
                   </span>
                   <span className="caption-5 text-[#A1A1AA]">
                     {selectedFile
-                      ? `${Math.max(1, Math.round(selectedFile.size / 1024))} KB ready to upload`
-                      : "Export products from Shopify, WooCommerce, or Google Sheets as CSV"}
+                      ? `${formatFileSize(selectedFile.size)} ready to upload`
+                      : "PDF & Word guides up to 20 MB · CSV catalogs up to 10 MB"}
                   </span>
                   <input
                     ref={fileInputRef}
                     id="knowledge-file"
                     type="file"
-                    accept=".csv,.md,.markdown,.txt,.json,text/csv,text/plain,text/markdown,application/json"
+                    disabled={saving}
+                    accept={UPLOAD_ACCEPT_ATTR}
                     aria-invalid={Boolean(fieldErrors.file)}
                     aria-describedby={fieldErrors.file ? "knowledge-file-error" : undefined}
                     onChange={(event) => {
@@ -706,7 +741,7 @@ export function KnowledgeManager({
                         setSelectedFile(null);
                         return;
                       }
-                      const fileError = validateUploadFile(nextFile);
+                      const fileError = validateClientUploadFile(nextFile);
                       if (fileError) {
                         setSelectedFile(null);
                         if (fileInputRef.current) fileInputRef.current.value = "";
@@ -721,9 +756,30 @@ export function KnowledgeManager({
                 <FieldError id="knowledge-file-error" message={fieldErrors.file} />
               </div>
 
+              {uploadProgress !== null ? (
+                <div className="grid gap-1.5" aria-live="polite">
+                  <div className="flex items-center justify-between caption-5 text-[#A1A1AA]">
+                    <span>{uploadProgress < 95 ? "Uploading document" : "Extracting and verifying content"}</span>
+                    <span className="font-mono text-[#E8C547]">{uploadProgress}%</span>
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-valuenow={uploadProgress}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    className="h-1.5 w-full overflow-hidden rounded-full bg-[#272727]"
+                  >
+                    <div
+                      className="h-full bg-[#E8C547] transition-[width] duration-200"
+                      style={{ width: `${uploadProgress}%` }}
+                    />
+                  </div>
+                </div>
+              ) : null}
+
               <button type="submit" disabled={saving} className="btn-primary button-sm w-full">
                 <UploadSimple size={16} weight="bold" aria-hidden="true" />
-                {saving ? "Uploading file" : "Upload and train"}
+                {saving ? "Uploading and verifying" : "Upload and train"}
               </button>
             </form>
             )

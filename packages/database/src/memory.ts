@@ -342,8 +342,12 @@ export class MemoryStore implements DataStore {
     const d = this.documents.get(id);
     return d && d.organizationId === orgId ? d : null;
   }
-  async createDocument(orgId: string, input: Parameters<DataStore["createDocument"]>[1]) {
+  async createDocument(orgId: string, input: Parameters<DataStore["createDocument"]>[1], maxDocuments?: number) {
     if (!(await this.getWebsite(orgId, input.websiteId))) throw new Error("Website not found");
+    if (maxDocuments !== undefined) {
+      const currentCount = [...this.documents.values()].filter(d => d.organizationId === orgId).length;
+      if (currentCount >= maxDocuments) throw new PlanLimitError("documents", maxDocuments);
+    }
     if (input.sourceUri && [...this.documents.values()].some(d => d.websiteId === input.websiteId && d.sourceUri === input.sourceUri)) {
       throw new Error("This source has already been added");
     }

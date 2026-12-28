@@ -418,7 +418,22 @@ export class PostgresStore implements DataStore {
     const [r] = await this.sql`SELECT * FROM documents WHERE organization_id = ${orgId} AND id = ${id}`;
     return r ? mapDoc(r) : null;
   }
-  async createDocument(orgId: string, i: Parameters<DataStore["createDocument"]>[1]) {
+  async createDocument(orgId: string, i: Parameters<DataStore["createDocument"]>[1], maxDocuments?: number) {
+    if (maxDocuments !== undefined) {
+      return this.begin(async tx => {
+        const [organization] = await tx`SELECT id FROM organizations WHERE id = ${orgId} FOR NO KEY UPDATE`;
+        if (!organization) throw new Error("Organization not found");
+        const [count] = await tx`SELECT count(*)::int AS n FROM documents WHERE organization_id = ${orgId}`;
+        if (Number(count?.n ?? 0) >= maxDocuments) throw new PlanLimitError("documents", maxDocuments);
+        const [r] = await tx`
+          INSERT INTO documents (organization_id, website_id, title, source_type, source_uri, raw_text, version)
+          SELECT ${orgId}, w.id, ${i.title}, ${i.sourceType}, ${i.sourceUri}, ${i.rawText}, 0
+          FROM websites w WHERE w.id = ${i.websiteId} AND w.organization_id = ${orgId}
+          RETURNING *`;
+        if (!r) throw new Error("Website not found");
+        return mapDoc(r);
+      });
+    }
     const [r] = await this.sql`
       INSERT INTO documents (organization_id, website_id, title, source_type, source_uri, raw_text, version)
       SELECT ${orgId}, w.id, ${i.title}, ${i.sourceType}, ${i.sourceUri}, ${i.rawText}, 0

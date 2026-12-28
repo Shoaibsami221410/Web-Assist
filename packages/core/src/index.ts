@@ -10,6 +10,7 @@ export * from "./evaluation";
 export * from "./evaluation-runner";
 export * from "./knowledge/url-guard";
 export * from "./knowledge/crawler";
+export * from "./knowledge/upload-parser";
 export * from "./knowledge/ingest";
 export * from "./knowledge/queue";
 export * from "./chat";

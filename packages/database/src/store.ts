@@ -96,7 +96,7 @@ export interface DataStore {
   getDocument(orgId: string, documentId: string): Promise<KnowledgeDocument | null>;
   createDocument(orgId: string, input: {
     websiteId: string; title: string | null; sourceType: SourceType; sourceUri: string | null; rawText: string | null;
-  }): Promise<KnowledgeDocument>;
+  }, maxDocuments?: number): Promise<KnowledgeDocument>;
   updateDocument(orgId: string, documentId: string, patch: Partial<Pick<KnowledgeDocument,
     "status" | "error" | "title" | "contentHash" | "version" | "chunkCount" | "lastSyncedAt">>): Promise<void>;
   deleteDocument(orgId: string, documentId: string): Promise<boolean>;

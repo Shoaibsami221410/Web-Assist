@@ -39,6 +39,8 @@ export async function ingestDocument(
       markdown = parsed.markdown;
     } else if (document.sourceType === "faq" || document.sourceType === "txt") {
       markdown = normalizeText(document.rawText ?? "");
+    } else if ((document.sourceType === "pdf" || document.sourceType === "docx") && document.rawText?.trim()) {
+      markdown = normalizeText(document.rawText);
     } else {
       throw new Error("PDF and DOCX parsing is not available yet. Use a text FAQ or website URL.");
     }
